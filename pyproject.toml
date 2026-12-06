@@ -20,6 +20,7 @@ dependencies = [
     "openpyxl>=3.1,<4",
     "rapidfuzz>=3.9,<4",
     "python-multipart>=0.0.9,<1",
+    "argon2-cffi>=23.1,<26",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +33,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["resources/auth/*.txt", "resources/auth/*LICENSE", "resources/auth/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
