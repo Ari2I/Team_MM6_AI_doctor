@@ -225,15 +225,15 @@ def test_two_diagnoses_keep_separate_facts_and_original_ids():
     assert provider.payloads[1]['pairs'][0]['facts']['diagnosis'] == 'Другой диагноз'
 
 
-def test_html_displays_free_analysis_and_escapes_it(tmp_path):
-    from llm_rag.excel_scenario import write_report
+def test_html_displays_free_analysis_and_escapes_it():
     from llm_rag.explanation_summary import summarize_explanations
+    from llm_rag.human_report import build_human_report, render_human_report
     inp, pair = values('NO_EVIDENCE')
     inp.diagnosis = '<b>Диагноз</b>'
     report = recommend_for_staff([inp], [pair], provider=ReportProvider())
     report.recommendations[0].analysis.established[0].text = '<script>текст</script>'
     app = summarize_explanations([pair], purchases=[])
-    html = write_report(tmp_path, 'card', app, {}, [], staff_report=report).read_text(encoding='utf-8')
+    html = render_human_report(build_human_report('card', app, [], staff_report=report))
     assert 'Что установлено' in html and 'Что не подтверждено' in html
     assert 'Почему:' in html and 'Факты:' not in html
     assert '<script>' not in html and '&lt;script&gt;' in html
@@ -394,9 +394,8 @@ def test_wire_schema_constrains_citation_indices_for_each_pair():
     assert staff_wire_schema(packet)['properties']['citation_refs']['maxItems'] == 0
 
 
-def test_sdk_calls_and_counter_match_one_request_per_pair(sdk_wire):
+def test_sdk_sends_one_request_per_pair(sdk_wire):
     import httpx, json
-    from llm_rag.excel_scenario import CallCounter
     calls = []
     def handler(request):
         if request.url.path == '/api/v2/oauth':
@@ -410,11 +409,10 @@ def test_sdk_calls_and_counter_match_one_request_per_pair(sdk_wire):
     inputs = [inp, inp.model_copy(update={'item_id': 'other'})]
     pairs = [pair, pair.model_copy(update={'item_id': 'other'})]
     with make_provider() as provider:
-        counter = CallCounter(provider)
-        report = recommend_for_staff(inputs, pairs, provider=counter)
+        report = recommend_for_staff(inputs, pairs, provider=provider)
+        assert provider.usage_totals['total_tokens'] == 280
     assert report.generation_status == 'MODEL'
-    assert len(calls) == counter.stats['calls'] == counter.stats['responses'] == 2
-    assert counter.stats['tokens'] == 280
+    assert len(calls) == 2
     for record, source in zip(report.recommendations, pairs):
         assert record.analysis.citations == source.citations
         assert record.analysis.category == source.category

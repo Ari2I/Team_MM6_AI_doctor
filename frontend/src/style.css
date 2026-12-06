@@ -80,9 +80,6 @@ main { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; display: grid
 .dropzone strong { display: block; }
 .field-error { color: var(--danger); font-size: 0.875rem; }
 .hint { color: var(--muted); font-size: 0.875rem; }
-.upload-fields { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; align-items: start; }
-.field { display: grid; gap: 6px; font-weight: 600; font-size: 0.9rem; }
-.field small { font-weight: 400; }
 select, textarea {
   font: inherit; padding: 9px 10px; border: 1px solid #b9cfca;
   border-radius: 8px; background: #fff; color: var(--text); max-width: 100%; width: 100%;
@@ -236,7 +233,7 @@ thead .col-money { text-align: right; }
   main { padding: 16px 12px 32px; }
   .kpis { grid-template-columns: 1fr; }
   .amounts { grid-template-columns: repeat(2, 1fr); }
-  .upload-fields, .facts { grid-template-columns: 1fr; }
+  .facts { grid-template-columns: 1fr; }
   .dropzone { flex-direction: column; text-align: center; padding: 24px 12px; }
   .upload-footer .button { width: 100%; }
 }

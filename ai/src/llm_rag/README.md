@@ -9,7 +9,7 @@
 | Основания и рекомендации | evidence_snapshot, explanation_contracts, explanation, explanation_summary, staff_contracts, staff_report |
 | Однодиагнозный путь с корпусом | contracts, corpus, retrieval, vector_index, evidence, generation, validation, summary, pipeline |
 | Адаптеры API и локальный резерв | providers/gigachat, gateway, base, template |
-| Диагностика и точки входа | diagnostics, __main__, excel_scenario |
+| Диагностика и точки входа | diagnostics, __main__, integration_excel |
 
 Новый потребитель вызывает analyze_request. Модули оркестрации используют
 общую обработку ML2Pipeline.evaluate_pair; деньги/количество не подставляются

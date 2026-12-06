@@ -44,6 +44,14 @@ def _diagnosis_row(fields, headers, row):
     )
 
 
+class WorkbookFormatError(ValueError):
+    """Расширение файла или набор листов не соответствует шаблону."""
+
+
+class WorkbookReadError(ValueError):
+    """Файл не удалось прочитать как книгу XLSX."""
+
+
 @dataclass(frozen=True, repr=False)
 class IntegrationWorkbook:
     request: IntegrationRequest
@@ -61,13 +69,15 @@ def _decimal(value):
 def read_integration_card(path: Path) -> IntegrationRequest:
     """Проверить файл до обработки; формулы, внешние ссылки и лишние поля не использовать."""
     path = Path(path)
+    if path.suffix.lower() != ".xlsx":
+        raise WorkbookFormatError("Загрузите файл с расширением .xlsx.")
     if path.stat().st_size > 10_000_000:
         raise ValueError("Размер XLSX превышает 10 МБ.")
     return read_integration_bytes(path.read_bytes())
 
 
 def read_integration_bytes(content: bytes) -> IntegrationRequest:
-    """The same parser for HTTP bytes and the standalone CLI; no temporary file."""
+    """Разобрать заявку из байтов без временного файла."""
     return read_integration_workbook(content).request
 
 
@@ -75,16 +85,16 @@ def read_integration_workbook(content: bytes) -> IntegrationWorkbook:
     if len(content) > 10_000_000:
         raise ValueError("Размер XLSX превышает 10 МБ.")
     try:
-        return _read_content(Path("upload.xlsx"), content)
+        return _read_content(content)
     except (
         BadZipFile, CompressionError, EOFError, InvalidFileException, LookupError,
         NotImplementedError, OverflowError, SyntaxError, TypeError,
     ):
         # Общие строки и другие части книги могут читаться лениво при обходе листов.
-        raise ValueError("Не удалось прочитать структуру XLSX.") from None
+        raise WorkbookReadError("Не удалось прочитать структуру XLSX.") from None
 
 
-def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
+def _read_content(content: bytes) -> IntegrationWorkbook:
     with ZipFile(BytesIO(content)) as archive:
         if sum(info.file_size for info in archive.infolist()) > 100_000_000:
             raise ValueError("Распакованный XLSX превышает 100 МБ.")
@@ -92,48 +102,9 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
             raise ValueError("Зашифрованные книги XLSX не поддерживаются.")
     book = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
-        if set(book.sheetnames) == {"Заявка", "Покупки"}:
-            from llm_rag.excel_scenario import read_card
-
-            card = read_card(path, content=content)
-            request = card.request
-            value = IntegrationRequest.model_validate(
-                dict(
-                    schema_version="integration-request.1",
-                    request_id=request.request_id,
-                    diagnoses=[
-                        dict(
-                            diagnosis_id=card.diagnosis_id,
-                            name=request.diagnosis,
-                            icd10=request.context.get("icd10"),
-                            recommendation_edition=request.context.get("recommendation_edition"),
-                            conditions={
-                                "age_years": request.context.get("age"),
-                                "age_group": {"Взрослые": "adult", "Дети": "child"}.get(
-                                    request.context.get("age_group"), request.context.get("age_group")),
-                            },
-                        )
-                    ],
-                    purchases=[
-                        dict(
-                            item_id=i.item_id,
-                            name=i.original.trade_name,
-                            dosage=i.original.dosage,
-                            quantity=str(i.original.quantity),
-                            amount=str(i.original.amount),
-                            currency=i.original.currency,
-                        )
-                        for i in request.items
-                    ],
-                    links=[dict(item_id=i.item_id, diagnosis_id=card.diagnosis_id) for i in request.items],
-                )
-            )
-            book["Покупки"].reset_dimensions()
-            rows = {row[0].value: index for index, row in enumerate(
-                book["Покупки"].iter_rows(min_row=2, max_col=1), 2) if row[0].value is not None}
-            return IntegrationWorkbook(value, rows)
         if set(book.sheetnames) != set(HEADERS):
-            raise ValueError("Нужны только листы Заявка, Диагнозы, Покупки, Связи.")
+            sheets = ", ".join(f"«{name}»" for name in HEADERS)
+            raise WorkbookFormatError(f"В XLSX должны быть ровно четыре листа: {sheets}.")
         check_numeric_amounts(book["Покупки"], 10001)
         sheets = {}
         diagnosis_rows = []

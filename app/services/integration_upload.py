@@ -39,33 +39,38 @@ def application_from_ai_workbook(
     diagnoses: list[str] | None = None,
     age_group: str | None = None,
 ) -> Application | None:
-    """None означает прежний плоский Excel; llm_rag в template не импортируется."""
-    try:
-        structured = _is_integration_workbook(content)
-    except Exception:
-        raise ExcelParseError("Не удалось прочитать структуру Excel.") from None
-    if not structured:
-        return None
+    """Сохранить данные четырёхлистовой книги для сетевого анализа."""
     if mode != "network":
-        raise IntegrationUploadError("Для AI-книги нужен сетевой режим анализа.")
-    if diagnoses:
-        raise IntegrationUploadError("Диагнозы и связи AI-книги укажите только в самой книге.")
+        try:
+            structured = _is_integration_workbook(content)
+        except Exception:
+            raise ExcelParseError("Не удалось прочитать структуру Excel.") from None
+        if structured:
+            raise IntegrationUploadError(
+                "Для книги с диагнозами и связями нужен сетевой режим анализа."
+            )
+        return None
+    if diagnoses or age_group:
+        raise IntegrationUploadError(
+            "Диагнозы, связи и возрастную группу укажите в самой книге XLSX."
+        )
     try:
         source = Path(__file__).resolve().parents[2] / "ai" / "src"
         if source.is_dir() and str(source) not in sys.path:
             sys.path.insert(0, str(source))
-        from llm_rag.integration_contracts import IntegrationRequest
-        from llm_rag.integration_excel import read_integration_workbook
+        from llm_rag.integration_excel import (
+            WorkbookFormatError,
+            WorkbookReadError,
+            read_integration_workbook,
+        )
 
-        loaded = read_integration_workbook(content)
+        try:
+            loaded = read_integration_workbook(content)
+        except WorkbookFormatError as error:
+            raise IntegrationUploadError(str(error)) from None
+        except WorkbookReadError as error:
+            raise ExcelParseError(str(error)) from None
         payload = loaded.request.model_dump(mode="json")
-        if age_group:
-            for diagnosis in payload["diagnoses"]:
-                known = diagnosis["conditions"]["age_group"]
-                if known is not None and known != age_group:
-                    raise ValueError("Конфликт возрастной группы.")
-                diagnosis["conditions"]["age_group"] = age_group
-        payload = IntegrationRequest.model_validate(payload).model_dump(mode="json")
         application = Application(
             id=uuid4(),
             filename=filename,
@@ -102,6 +107,8 @@ def application_from_ai_workbook(
         groups = {row["conditions"]["age_group"] for row in payload["diagnoses"]}
         application.age_group = next(iter(groups)) if len(groups) == 1 else None
         return application
+    except (ExcelParseError, IntegrationUploadError):
+        raise
     except Exception:
         raise IntegrationUploadError(
             "Проверьте листы AI-книги, уникальность ID, явные связи, возраст, редакцию КР и числа."

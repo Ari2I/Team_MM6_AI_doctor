@@ -81,7 +81,7 @@ test('accepts reference provenance and rejects invalid metadata', () => {
   bad.application.reference_is_synthetic = 'false'
   assert.throws(() => parseApplicationCard(bad), { message: CONTRACT_ERROR })
 })
-test('GET and multipart POST use actual paths, base URL, repeated diagnoses', async t => {
+test('GET and multipart POST use actual paths, base URL and a single file field', async t => {
   const calls = []
   t.mock.method(globalThis, 'fetch', async (...args) => {
     calls.push(args)
@@ -89,13 +89,13 @@ test('GET and multipart POST use actual paths, base URL, repeated diagnoses', as
   })
   const signal = new AbortController().signal
   await loadApplication('saved id', signal)
-  await uploadApplication(new File(['xlsx'], 'demo.xlsx'), ['Диагноз 1', 'Диагноз 2'], signal)
+  await uploadApplication(new File(['xlsx'], 'demo.xlsx'), signal)
   assert.equal(calls[0][0], 'https://backend.example.test/applications/saved%20id')
   assert.equal(calls[0][1].credentials, 'include')
   assert.equal(calls[1][0], 'https://backend.example.test/applications')
   assert.equal(calls[1][1].method, 'POST')
-  assert.deepEqual([...calls[1][1].body.keys()], ['file', 'diagnoses', 'diagnoses'])
-  assert.deepEqual(calls[1][1].body.getAll('diagnoses'), ['Диагноз 1', 'Диагноз 2'])
+  assert.deepEqual([...calls[1][1].body.keys()], ['file'])
+  assert.equal(calls[1][1].body.get('file').name, 'demo.xlsx')
 })
 test('errors[] preserves messages and coordinates', async t => {
   const errors = [{ level: 'error', code: 'invalid_request', message: 'Не указана сумма.', row: 2, column: 'amount' }]
@@ -104,14 +104,6 @@ test('errors[] preserves messages and coordinates', async t => {
     assert.deepEqual(error.issues, errors)
     return true
   })
-})
-
-test('upload passes explicit age group without inventing a default', async t => {
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(options.body.get('age_group'), 'child')
-    return Response.json(sample)
-  })
-  await uploadApplication(new File(['xlsx'], 'test.xlsx'), ['J45.9'], new AbortController().signal, 'child')
 })
 
 test('age group metadata accepts only the supported choices', () => {

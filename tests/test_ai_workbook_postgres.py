@@ -36,8 +36,7 @@ def client(session, defense_settings, monkeypatch):
         app.dependency_overrides.pop(applications.get_session, None)
 
 
-@pytest.mark.parametrize("layout", [2, 4])
-def test_structured_upload_actual_worker_reopen_and_export(client, session, monkeypatch, layout):
+def test_structured_upload_actual_worker_reopen_and_export(client, session, monkeypatch):
     original_run = integration_client.subprocess.run
     calls = []
 
@@ -49,8 +48,7 @@ def test_structured_upload_actual_worker_reopen_and_export(client, session, monk
     monkeypatch.setattr(integration_client.subprocess, "run", run)
     response = client.post(
         "/applications",
-        files={"file": ("synthetic.xlsx", workbook_bytes(layout))},
-        data={"age_group": "adult"},
+        files={"file": ("synthetic.xlsx", workbook_bytes())},
     )
     assert response.status_code == 201
     card = response.json()
@@ -63,7 +61,7 @@ def test_structured_upload_actual_worker_reopen_and_export(client, session, monk
     assert saved.integration_input["diagnoses"][0]["recommendation_edition"] == "359_3"
     assert next(i for i in saved.items if i.row_number == 3).amount.as_tuple().exponent == -3
     assert prepare_integration_request(saved, currency="EUR").payload == saved.integration_input
-    expected = 2 if layout == 2 else 3
+    expected = 3
     assert len(calls) == 1
     checks = [c for i in card["items"] for c in i["checks"]]
     assert len(checks) == expected and all(c["category"] == "А" for c in checks)

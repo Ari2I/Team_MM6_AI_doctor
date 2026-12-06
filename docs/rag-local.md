@@ -6,7 +6,7 @@
 > описывают тогдашнюю проверку, а не текущую доступность источников.
 
 Рабочая ветка: `integration/techno-razbor`. Проверено на исходниках этой сборки,
-без запуска старого demo_07.11 и без автономного `excel_scenario.process_card`.
+через backend-режим `offline`.
 
 ## Данные и настройки
 
@@ -111,11 +111,9 @@ docker compose -f docker-compose.yml -f docker-compose.certs.yml -f docker-compo
 docker compose -f docker-compose.yml -f docker-compose.certs.yml -f docker-compose.rag.yml up -d --no-deps --force-recreate --wait api web
 ```
 
-Следующую команду выполнять только после успеха предыдущей. Откройте прежний
-адрес интерфейса, выберите возрастную группу и загрузите XLSX с кодом МКБ-10 в
-диагнозе. Остальные заголовки Excel не менялись. В текущем `template` адаптер сразу
-возвращает backend-правила и не читает эти AI-источники, независимо от флага
-`AI_LIVE_SOURCES`. Старый локальный мост проверяется в `offline` без сети.
+Следующую команду выполняйте после успешного запуска контейнеров. Этот мост
+проверяется в режиме `offline`. В режиме `template` адаптер использует
+backend-правила. [Рабочая загрузка XLSX с GigaChat](network-setup.md).
 
 Поэтапная проверка из API-контейнера, без вывода секретов или заявок:
 

@@ -54,7 +54,6 @@ def exercise(client: httpx.Client, folder: Path, *, reopen: bool) -> None:
         response = client.post(
             "applications",
             files={"file": ("synthetic-network-control.xlsx", content)},
-            data={"age_group": case["age_group"]},
         )
         if response.status_code != 201:
             raise ValueError("UPLOAD_FAILED")

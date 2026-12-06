@@ -38,11 +38,23 @@ def _write_case(
 
     diagnosis = f"{code} {' '.join(recommendation.title.split())}"
     workbook = Workbook()
-    workbook.active.title = "Синтетическая проверка"
-    workbook.active.append(["Торговое наименование", "Дозировка", "Количество", "Сумма", "Диагноз"])
+    application = workbook.active
+    application.title = "Заявка"
+    application.append(["Поле", "Значение"])
+    application.append(["ID заявки", "network-control"])
+    diagnoses = workbook.create_sheet("Диагнозы")
+    diagnoses.append(
+        ["ID диагноза", "Диагноз", "Код МКБ-10", "Возраст", "Возрастная группа", "Редакция КР"]
+    )
+    diagnoses.append(["D1", diagnosis, code, None, group, recommendation.edition_id])
+    purchases = workbook.create_sheet("Покупки")
+    purchases.append(["ID позиции", "Препарат", "Дозировка", "Количество", "Сумма", "Валюта"])
     # Значения 1 и 1000 — явно заданные тестовые данные, не факты о лечении/цене.
     # Название и форма копируются из реестра без изменения концентрации.
-    workbook.active.append([entry.trade_name, entry.form, 1, 1000, diagnosis])
+    purchases.append(["P1", entry.trade_name, entry.form, 1, 1000, "RUB"])
+    links = workbook.create_sheet("Связи")
+    links.append(["ID позиции", "ID диагноза"])
+    links.append(["P1", "D1"])
     stream = BytesIO()
     workbook.save(stream)
     workbook.close()
