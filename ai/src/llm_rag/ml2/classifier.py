@@ -101,6 +101,7 @@ class ClassificationResult:
     review_reason: str | None = None
     policy_version: str = _RULES.policy_version
     model_assessment: Assessment | None = None
+    grounds: tuple[dict, ...] = ()
 
 
 class InvalidModelResponse(ValueError):

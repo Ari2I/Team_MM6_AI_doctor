@@ -231,7 +231,8 @@ def rank_bundles(bundles, similarities=None):
     )
 
 
-def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fragments=20):
+def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fragments=20,
+                  format_prompt=prompt_for):
     """Pack all bundles. A bundle is never split or silently discarded."""
     packets = []
     active = {}
@@ -246,7 +247,7 @@ def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fr
             values = tuple(members.values())
             if len({f.fragment_id for f in values}) != len(values):
                 values = tuple(replace(f, fragment_id=f"source-fragment-{i}") for i, f in enumerate(values))
-            _, payload = prompt_for(
+            _, payload = format_prompt(
                 ClassificationRequest(
                     "selection",
                     "pair",

@@ -110,6 +110,7 @@ class ML2GigaChatProvider(GigaChatProvider):
             codes = {
                 400: "GIGACHAT_BAD_REQUEST",
                 401: "GIGACHAT_AUTH_FAILED",
+                402: "GIGACHAT_PAYMENT_REQUIRED",
                 403: "GIGACHAT_FORBIDDEN",
                 404: "GIGACHAT_NOT_FOUND",
                 422: "GIGACHAT_BAD_REQUEST",

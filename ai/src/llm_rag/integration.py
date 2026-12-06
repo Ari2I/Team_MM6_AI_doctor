@@ -43,6 +43,7 @@ class IntegrationResources:
     embedding_factory: Callable | None = None
     source_issues: dict | None = None
     verify_ssl_certs: bool = True
+    pro_evidence: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,11 +145,14 @@ def _run(
                 raise ValueError("Не задана фабрика сетевого клиента.")
             provider = stack.enter_context(resources.provider_factory())
             entered = True
+            permitted_scopes = {"GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}
+            if resources.pro_evidence:
+                permitted_scopes.add("GIGACHAT_API_PERS")
             if (
-                getattr(provider, "scope", None) not in {"GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}
+                getattr(provider, "scope", None) not in permitted_scopes
                 or getattr(provider, "verify_ssl_certs", None) is not resources.verify_ssl_certs
             ):
-                raise ValueError("Фасад требует корпоративный scope и проверку TLS.")
+                raise ValueError("Настройки доступа или проверки TLS не соответствуют режиму фасада.")
         except Exception:
             result = _analyze_request(
                 request, resources=resources, options=options, initialization_error=True, start=start
@@ -197,8 +201,11 @@ def _analyze_request(
     approved = (
         Corpus.model_validate(resources.approved_corpus.model_dump()) if resources.approved_corpus else None
     )
-    from llm_rag.ml2.classifier import policy_fingerprint
-
+    use_pro = resources.pro_evidence and approved is None
+    if use_pro:
+        from llm_rag.ml2.pro_evidence import pro_policy_fingerprint as policy_fingerprint
+    else:
+        from llm_rag.ml2.classifier import policy_fingerprint
     policy_version, policy_sha = policy_fingerprint()
     manifest = IntegrationManifest(
         registry=_descriptor(resources.registry, resources.registry.version) if resources.registry else None,
@@ -222,7 +229,13 @@ def _analyze_request(
     if provider is not None:
         from llm_rag.ml2.classifier import gigachat_completer
 
-        invoke = gigachat_completer(provider)
+        if use_pro:
+            from llm_rag.ml2.pro_evidence import SCHEMA
+
+            def invoke(system, user):
+                return provider.complete_json(json.loads(user), system, SCHEMA)
+        else:
+            invoke = gigachat_completer(provider)
 
         def complete(system, user):
             from llm_rag.network_policy import prepare_classification
@@ -319,6 +332,12 @@ def _analyze_request(
                 context["age_group"] = population
             if diagnosis.conditions.pregnant is not None:
                 context["pregnant"] = str(diagnosis.conditions.pregnant).lower()
+            if use_pro:
+                for field in ("severity", "purpose"):
+                    fact = getattr(diagnosis.conditions, field)
+                    if fact is not None:
+                        context[field] = fact
+                context.update({f"source.{k}": v for k, v in diagnosis.conditions.source_cells.items()})
 
             if issue == "SOURCE_ERROR":
                 raise OSError("Не удалось проверить КР.")
@@ -388,7 +407,7 @@ def _analyze_request(
                 fragments=fragments,
                 evidence_limits={
                     "max_context_bytes": options.max_context_bytes, "similarities": similarities,
-                    "checkpoint": checkpoint,
+                    "checkpoint": checkpoint, "pro": use_pro,
                 } if provider is not None and approved is None else None,
             )
             if budget.exhausted:
@@ -414,7 +433,7 @@ def _analyze_request(
                 context=context,
                 dosage_check=evaluation.dosage_check,
             )
-            if inp.citations:
+            if inp.citations and not use_pro:
                 unapproved = not evaluation.rule_applied
                 if unapproved:
                     # Сверка текста цитаты не устанавливает её клиническую применимость.
@@ -434,7 +453,14 @@ def _analyze_request(
                     ):
                         inp.missing_context.append("context.age")
             evidence = verify_ml2_evidence(inp, snapshot, approved_corpus=approved)
+            if use_pro and proposal and (evidence.status != "VERIFIED" or form.status == "MISMATCH"):
+                proposal = None
+                inp.category = None
+                inp.ml2_status = "NEEDS_REVIEW"
+                inp.classification_reason = "Сверьте форму препарата и подтверждение цитат в снимке КР."
             explanation = explain_pair(inp, evidence)
+            if use_pro and not proposal and inp.classification_reason:
+                explanation.comment += " " + inp.classification_reason
             reasons = {
                 "INN_UNRESOLVED": "INN_UNRESOLVED",
                 "NO_EVIDENCE": "NO_EVIDENCE",
@@ -450,7 +476,7 @@ def _analyze_request(
                 **identity,
                 decision=category_decision(upstream, proposal),
                 inn=result.inn,
-                policy_version=result.policy_version,
+                policy_version=policy_version if use_pro else result.policy_version,
                 evidence_status=explanation.evidence_status,
                 reasons=[reasons] if reasons else [],
                 conditions=list(result.conditions),
@@ -459,6 +485,7 @@ def _analyze_request(
                 form_status=form.status,
                 form_reason=form.reason,
                 classification_diagnostics=evaluation.classification_diagnostics,
+                pro_grounds=list(result.grounds) if use_pro else None,
             )
             if form.status == "MISMATCH":
                 pair.reasons.append("FORM_MISMATCH")
@@ -521,7 +548,10 @@ def _analyze_request(
 
         for inp, explanation in zip(inputs, explanations):
             last_failure["reason"] = None
-            staff = recommend_for_staff([inp], [explanation], provider=BudgetedStaff() if provider else None)
+            # Разбор Pro уже выполнен по публичным выдержкам. Проверки условий и
+            # вопросы по фактам заявки формируются локально.
+            staff_provider = BudgetedStaff() if provider and not use_pro else None
+            staff = recommend_for_staff([inp], [explanation], provider=staff_provider)
             staff_records[pair_key(inp)] = (
                 staff.recommendations[0],
                 staff.generation_status,

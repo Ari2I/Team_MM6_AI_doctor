@@ -11,9 +11,9 @@
 - Выполнен блок [окружения Compose](installation.md#окружение-compose) для своей
   ОС: заданы `POSTGRES_*`, `WEB_*` и функция скрытого ввода. Команды сборки и
   импорта demo-справочника из той инструкции для сетевого варианта не нужны.
-- Есть корпоративный ключ GigaChat с подтверждённым scope. В проверенной сборке
-  использовался `GIGACHAT_API_B2B`; `GIGACHAT_API_CORP` задают только при таком
-  значении в кабинете. Scope не подбирают по ответам сервера.
+- Для эмбеддингов есть корпоративный доступ с подтверждённым scope
+  `GIGACHAT_API_B2B` или `GIGACHAT_API_CORP`. Для генерации можно использовать
+  отдельный доступ Pro с подтверждённым scope.
 - Есть согласие на передачу минимального набора данных внешней модели.
 - CA bundle Минцифры получен по [официальной инструкции GigaChat](https://developers.sber.ru/docs/ru/gigachat/certificates).
 
@@ -48,6 +48,14 @@ export GIGACHAT_CREDENTIALS GIGACHAT_SCOPE=GIGACHAT_API_B2B
 ```powershell
 $env:GIGACHAT_SCOPE = 'GIGACHAT_API_B2B'
 ```
+
+Для пилота с раздельными доступами задайте `GIGACHAT_MODEL=GigaChat-2-Pro`,
+`GIGACHAT_SCOPE` и секрет для генерации через `GIGACHAT_CREDENTIALS` или
+`GIGACHAT_ACCESS_TOKEN`. Для EmbeddingsGigaR отдельно задайте
+`GIGACHAT_EMBEDDING_SCOPE=GIGACHAT_API_B2B` и секрет через
+`GIGACHAT_EMBEDDING_CREDENTIALS` или `GIGACHAT_EMBEDDING_ACCESS_TOKEN`.
+Compose передаёт эти переменные worker. Для каждого доступа используется
+ровно один способ авторизации.
 
 Проверка TLS всегда включена. Ошибку CA исправляют заменой bundle/путей, а не
 `verify=False`.

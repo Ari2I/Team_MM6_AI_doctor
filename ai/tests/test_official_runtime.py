@@ -80,6 +80,65 @@ def test_registry_failure_is_visible_to_backend(monkeypatch):
     assert result.usage.calls == 0
 
 
+def test_public_facade_uses_pro_addresses_and_checks_local_age(monkeypatch, tmp_path):
+    from llm_rag import runtime
+    from llm_rag.ml2 import official
+
+    text = "Тестовое вещество применяется для снятия симптомов у пациентов от 18 лет."
+
+    class ProClient(OfficialClient):
+        scope = "GIGACHAT_API_PERS"
+
+        def complete_json(self, payload, system, schema):
+            self.calls += 1
+            assert set(payload) == {"diagnosis", "inn", "fragments"}
+            assert "sentences" in payload["fragments"][0]
+            assert "46.25" not in json.dumps(payload)
+            ref = payload["fragments"][0]["sentences"][0]["id"]
+            return {"claims": [dict(ref=ref, role="SUPPORTIVE_TREATMENT", action="recommend",
+                                    category="Б", purpose="снятия симптомов", conditions=[ref],
+                                    target_ref=None, explanation="Симптоматическая цель.")]}
+
+    client = ProClient()
+    vector = FixedEmbedder()
+    registry = resources(client).registry
+
+    def public_json(operation, **kwargs):
+        if operation == "GetJsonClinrecs":
+            return [dict(id="7_2", age=3, status=0, apply_status="Применяется",
+                         name="J45.9", Mkb=["J45"], publish_date="2026-01-01")]
+        return dict(id="7_2", adult=True, child=True, name="J45.9", status=0,
+                    apply_status="Применяется", publish_date="2026-01-01", mkb="J45",
+                    obj={"sections": [dict(title="3. Лечение", content=f"<p>{text}</p>")]})
+
+    monkeypatch.setattr(official, "_get", public_json)
+    monkeypatch.setattr(runtime, "_registry", lambda *args: registry)
+    monkeypatch.setattr(runtime, "source_root", lambda: None)
+    monkeypatch.setattr(runtime, "default_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(runtime, "corpus_embedder", lambda *args, **kwargs: vector)
+    monkeypatch.setattr(runtime, "ML2GigaChatProvider", lambda **_: client)
+    monkeypatch.delenv("RAG_NETWORK_TERMS", raising=False)
+    monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2-Pro")
+    request = model_request()
+    request.diagnoses[0].icd10 = "J45.9"
+    request.diagnoses[0].conditions = LocalConditions(age_years="46.25", source_cells={"age": "Диагнозы!D3"})
+
+    result = analyze_request(request)
+    pair = result.pairs[0]
+    assert vector.queries and client.closed
+    assert pair.decision.proposed_category == "Б"
+    assert pair.evidence_status == "VERIFIED"
+    assert pair.citations[0].quote == text
+    assert pair.pro_grounds[0].conditions[0].source_cell == "Диагнозы!D3"
+    assert "Диагнозы!D3" in result.human_report["items"][0]["established"][0]["text"]
+    assert result.manifest.policy.version == pair.policy_version
+
+    request.purchases[0].name = "Препарат отсутствует в ГРЛС"
+    result = analyze_request(request)
+    assert result.pairs[0].reasons == ["INN_UNRESOLVED"]
+    assert result.pairs[0].policy_version == result.manifest.policy.version
+
+
 @pytest.mark.parametrize(
     "conditions,expected_edition",
     [

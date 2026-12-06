@@ -88,6 +88,28 @@ def test_unapproved_document_and_query_never_open_client():
     assert client.calls == 0
 
 
+def test_embeddings_use_dedicated_b2b_access(monkeypatch):
+    from llm_rag.embeddings import corpus_embedder
+
+    calls = []
+
+    class Transport:
+        def __init__(self, **options):
+            calls.append(options)
+
+    monkeypatch.setattr("llm_rag.providers.gigachat.GigaChatProvider", Transport)
+    value = corpus_embedder(Obj(fragments=[]), {
+        "GIGACHAT_ACCESS_TOKEN": "pro-test-token",
+        "GIGACHAT_SCOPE": "GIGACHAT_API_PERS",
+        "GIGACHAT_EMBEDDING_CREDENTIALS": "embedding-test-credential",
+        "GIGACHAT_EMBEDDING_SCOPE": "GIGACHAT_API_B2B",
+    })
+    value._factory()
+    assert calls[0]["credentials"] == "embedding-test-credential"
+    assert calls[0]["scope"] == "GIGACHAT_API_B2B"
+    assert calls[0]["access_token"] is None
+
+
 def test_cached_vectors_are_available_without_network(tmp_path):
     from llm_rag.embeddings import GigaChatEmbedder
 

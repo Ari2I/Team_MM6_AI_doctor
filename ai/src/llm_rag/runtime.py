@@ -149,13 +149,14 @@ def prepare_resources(request, verify_ssl_certs, options, start):
     if ca and root and not Path(ca).is_absolute():
         ca = str(root / ca)
     settings["GIGACHAT_CA_BUNDLE_FILE"] = ca
+    model = settings.get("GIGACHAT_MODEL") or "GigaChat-2"
 
     def provider():
         return ML2GigaChatProvider(
             credentials=settings.get("GIGACHAT_CREDENTIALS"),
             access_token=settings.get("GIGACHAT_ACCESS_TOKEN"),
             enabled=True,
-            model=settings.get("GIGACHAT_MODEL") or "GigaChat-2",
+            model=model,
             scope=settings.get("GIGACHAT_SCOPE") or "GIGACHAT_API_B2B",
             verify_ssl_certs=verify_ssl_certs,
             ca_bundle=ca,
@@ -185,4 +186,5 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         provider_factory=provider,
         embedding_factory=embeddings,
         verify_ssl_certs=verify_ssl_certs,
+        pro_evidence=model == "GigaChat-2-Pro",
     )

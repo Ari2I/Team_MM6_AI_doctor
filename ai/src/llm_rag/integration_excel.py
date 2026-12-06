@@ -7,6 +7,7 @@ from zipfile import ZipFile, BadZipFile
 from zlib import error as CompressionError
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import ValidationError
 
@@ -22,7 +23,25 @@ HEADERS = {
     "Связи": ["ID позиции", "ID диагноза"],
 }
 
-DIAGNOSIS_OPTIONAL_HEADERS = ("Возрастная группа", "Редакция КР")
+DIAGNOSIS_OPTIONAL_HEADERS = ("Возрастная группа", "Редакция КР", "Тяжесть заболевания", "Цель назначения")
+
+
+def _diagnosis_row(fields, headers, row):
+    values = dict(zip(headers, fields))
+    sources = {}
+    for key, header in (
+        ("age", "Возраст"), ("age_group", "Возрастная группа"), ("severity", "Тяжесть заболевания"),
+        ("purpose", "Цель назначения"),
+    ):
+        if values.get(header) is not None:
+            sources[key] = f"Диагнозы!{get_column_letter(headers.index(header) + 1)}{row}"
+    return dict(
+        diagnosis_id=fields[0], name=fields[1], icd10=fields[2],
+        conditions=dict(age_years=_decimal(fields[3]), age_group=values.get("Возрастная группа"),
+                        severity=values.get("Тяжесть заболевания"), purpose=values.get("Цель назначения"),
+                        source_cells=sources),
+        recommendation_edition=values.get("Редакция КР"),
+    )
 
 
 @dataclass(frozen=True, repr=False)
@@ -117,7 +136,7 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
             raise ValueError("Нужны только листы Заявка, Диагнозы, Покупки, Связи.")
         check_numeric_amounts(book["Покупки"], 10001)
         sheets = {}
-        diagnosis_headers = HEADERS["Диагнозы"]
+        diagnosis_rows = []
         purchase_rows = {}
         for name, base_headers in HEADERS.items():
             headers = list(base_headers)
@@ -139,7 +158,6 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
                             or any(h not in DIAGNOSIS_OPTIONAL_HEADERS for h in optional)):
                         raise ValueError("Заголовки XLSX не совпадают с контрактом.")
                     headers = list(fields)
-                    diagnosis_headers = headers
                 if any(value is not None for value in fields[len(headers) :]):
                     raise ValueError("Лишние столбцы в XLSX.")
                 fields = (fields + [None] * len(headers))[: len(headers)]
@@ -150,18 +168,15 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
                     values.append(fields)
                     if name == "Покупки":
                         purchase_rows[fields[0]] = index
+                    elif name == "Диагнозы":
+                        diagnosis_rows.append(_diagnosis_row(fields, headers, index))
             sheets[name] = values
         if len(sheets["Заявка"]) != 1 or sheets["Заявка"][0][0] != "ID заявки":
             raise ValueError("На листе Заявка должен быть только ID заявки.")
         value = dict(
             schema_version="integration-request.1",
             request_id=sheets["Заявка"][0][1],
-            diagnoses=[dict(
-                diagnosis_id=d[0], name=d[1], icd10=d[2],
-                conditions={"age_years": _decimal(d[3]),
-                            "age_group": dict(zip(diagnosis_headers, d)).get("Возрастная группа")},
-                recommendation_edition=dict(zip(diagnosis_headers, d)).get("Редакция КР"),
-            ) for d in sheets["Диагнозы"]],
+            diagnoses=diagnosis_rows,
             purchases=[
                 dict(
                     item_id=p[0],

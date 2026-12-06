@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 from typing import Annotated
 
 from pydantic import Field, TypeAdapter
@@ -104,6 +105,19 @@ def prepare_classification(payload, policy):
             ):
                 raise ProviderError("NETWORK_POLICY_DENIED")
             selected["quote_options"] = list(fragment["quote_options"])
+        if "sentences" in fragment:
+            sentences = fragment["sentences"]
+            if not isinstance(sentences, list) or len(sentences) > 20:
+                raise ProviderError("NETWORK_POLICY_DENIED")
+            selected["sentences"] = []
+            from llm_rag.ml2.classifier import _quote_options
+
+            options = set(_quote_options(fragment["text"]))
+            for sentence in sentences:
+                value = _source_fields(sentence, ("id", "text"), required=("id", "text"))
+                if not re.fullmatch(r"q-[0-9a-f]{24}", value["id"]) or value["text"] not in options:
+                    raise ProviderError("NETWORK_POLICY_DENIED")
+                selected["sentences"].append(value)
         fragments.append(selected)
     return _check_size(
         dict(

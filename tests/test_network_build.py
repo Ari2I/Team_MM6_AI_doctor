@@ -92,6 +92,10 @@ def test_personal_scope_is_not_silently_changed(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")
     with pytest.raises(build.BuildCheckError, match="SCOPE"):
         build.check_settings()
+    monkeypatch.setenv("GIGACHAT_EMBEDDING_SCOPE", "GIGACHAT_API_B2B")
+    monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2-Pro")
+    monkeypatch.setenv("RAG_DATA_DIR", str(build.DATA_DIR))
+    build.check_settings()
 
 
 def test_ca_check_keeps_certificate_verification(monkeypatch: pytest.MonkeyPatch) -> None:

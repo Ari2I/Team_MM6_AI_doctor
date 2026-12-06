@@ -15,7 +15,11 @@ def build_integration_human_report(request, pairs, pending, costs):
         elif pair.decision.upstream_rule_category:
             category = category + " (по внешнему правилу)"
         elif pair.decision.proposed_category:
-            category = category + " (предварительное предложение модели)"
+            label = (
+                "экспериментальная категория после локальной сверки"
+                if pair.pro_grounds is not None else "предварительное предложение модели"
+            )
+            category = f"{category} ({label})"
         rows.append(
             dict(
                 number=number,
@@ -61,6 +65,30 @@ def build_integration_human_report(request, pairs, pending, costs):
             )
         )
     for row, pair in zip(rows, pairs):
+        if pair.pro_grounds is not None and pair.explanation:
+            labels = {"MET": "Подтверждено", "NOT_MET": "Условие не выполнено",
+                      "UNKNOWN": "Уточните условие", "CONFLICT": "Сведения противоречат друг другу"}
+            seen = set()
+            for ground in pair.pro_grounds:
+                for condition in ground.conditions:
+                    key = (condition.text, condition.status, condition.source_cell)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    text = f"{labels[condition.status]}. {condition.text}"
+                    if condition.source_cell:
+                        text += f" В заявке {condition.source_cell} — {condition.value}."
+                    field = "established" if condition.status == "MET" and ground.grounded else "uncertain"
+                    sources = [
+                        source for source in row["sources"]
+                        if source["quote"] in {ground.quote, condition.text}
+                    ]
+                    row[field].append(dict(text=text, sources=sources))
+                    if condition.status == "UNKNOWN" and ground.grounded:
+                        row["questions"].append(dict(
+                            text="Есть ли в документах заявки подтверждение этого условия КР?",
+                            why=condition.text, sources=sources,
+                        ))
         if "DIAGNOSIS_MISMATCH" in pair.reasons:
             row["comment"] = "Сверьте название диагноза, код МКБ-10 и выбранную редакцию клинических рекомендаций."
         elif pair.explanation is None and {"NEEDS_CONTEXT", "NEEDS_REVIEW"}.intersection(pair.reasons):

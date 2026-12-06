@@ -25,6 +25,12 @@ class LocalConditions(Model):
     age_years: Money | None = None
     age_group: AgeGroup | None = None
     pregnant: bool | None = None
+    severity: Text | None = None
+    purpose: Text | None = None
+    source_cells: dict[Literal["age", "age_group", "severity", "purpose"],
+                       Annotated[str, Field(pattern=r"^Диагнозы![A-Z]{1,2}[1-9][0-9]{0,4}$")]] = Field(
+        default_factory=dict
+    )
 
     def _group_from_years(self) -> AgeGroup | None:
         if self.age_years is None:
@@ -173,6 +179,29 @@ class ClassificationDiagnostics(Model):
     fragment_refs: list[ClassificationFragmentRef] = Field(default_factory=list)
 
 
+class ConditionCheck(Model):
+    text: Text
+    field: Literal["age", "age_group", "severity", "purpose", "other"]
+    status: Literal["MET", "NOT_MET", "UNKNOWN", "CONFLICT"]
+    value: str | None = None
+    source_cell: str | None = None
+
+
+class ProEvidenceGround(Model):
+    ref: Text
+    role: Text
+    action: Text
+    model_category: Category | None = None
+    purpose: str
+    explanation: str
+    grounded: bool
+    conditions: list[ConditionCheck]
+    applicability: Literal["MET", "NOT_MET", "UNKNOWN", "CONFLICT"]
+    target_ref: str | None = None
+    fragment_id: Text
+    quote: Text
+
+
 class IntegrationPair(PairKey):
     decision: CategoryDecision
     inn: Text | None = None
@@ -188,6 +217,7 @@ class IntegrationPair(PairKey):
     staff_actions: list[Text] = Field(default_factory=list)
     staff_analysis: StaffAnalysis | None = None
     classification_diagnostics: ClassificationDiagnostics | None = None
+    pro_grounds: list[ProEvidenceGround] | None = None
 
 
 class UnprocessedPair(PairKey):
