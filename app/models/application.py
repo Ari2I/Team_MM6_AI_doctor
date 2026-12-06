@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Numeric,
     Text,
     UniqueConstraint,
@@ -29,6 +30,9 @@ from app.schemas.validation import IssueLevel
 class Application(Base):
     __tablename__ = "applications"
     __table_args__ = (
+        Index(
+            "ix_applications_owner_created", "created_by", text("created_at DESC"), text("id DESC")
+        ),
         CheckConstraint(
             "integration_input IS NULL OR (jsonb_typeof(integration_input) = 'object' "
             "AND (integration_input->>'schema_version') IS NOT DISTINCT FROM "
@@ -41,6 +45,7 @@ class Application(Base):
     # NULL сохраняет прежние правила связей для плоского Excel.
     integration_input: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     analysis_run_id: Mapped[UUID | None]
+    created_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     filename: Mapped[str] = mapped_column(Text)
