@@ -38,6 +38,11 @@ class User(Base):
             "NOT must_change_password OR temporary_password_expires_at IS NOT NULL",
             name="ck_users_temporary_password",
         ),
+        CheckConstraint(
+            "temporary_password_expires_at IS NULL OR "
+            "temporary_password_expires_at > password_changed_at",
+            name="ck_users_temporary_password_expiry",
+        ),
         Index("uq_users_login_ci", func.lower(text("login")), unique=True),
     )
 
@@ -186,10 +191,10 @@ class AuditEvent(Base):
         {"postgresql_partition_by": "RANGE (occurred_at)"},
     )
 
-    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("gen_random_uuid()"))
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), primary_key=True, server_default=func.clock_timestamp()
     )
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("gen_random_uuid()"))
     actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     action: Mapped[str] = mapped_column(Text)
     object_type: Mapped[str] = mapped_column(Text)

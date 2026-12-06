@@ -222,3 +222,44 @@ def test_throttle_and_pre_session_constraints(auth_session: Session) -> None:
             with pytest.raises(DBAPIError):
                 auth_session.flush()
             savepoint.rollback()
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "role='invalid'",
+        "password_scheme='plaintext'",
+        "must_change_password=true",
+        "temporary_password_expires_at=password_changed_at",
+    ],
+)
+def test_user_constraints(auth_session: Session, assignment: str) -> None:
+    user = add_user(auth_session)
+    with auth_session.begin_nested() as savepoint:
+        with pytest.raises(DBAPIError):
+            auth_session.execute(
+                text(f"UPDATE users SET {assignment} WHERE id=:id"), {"id": user.id}
+            )
+        savepoint.rollback()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("action", "invalid"),
+        ("outcome", "invalid"),
+        ("object_type", "invalid"),
+        ("user_agent", "x" * 257),
+        ("actor_user_id", uuid4()),
+        ("details", []),
+        ("details", {"origin": "x" * 4096}),
+    ],
+)
+def test_audit_database_constraints(auth_session: Session, field: str, value: object) -> None:
+    with auth_session.begin_nested() as savepoint:
+        event = AuditEvent(action="account.created", object_type="user", outcome="success")
+        setattr(event, field, value)
+        auth_session.add(event)
+        with pytest.raises(DBAPIError):
+            auth_session.flush()
+        savepoint.rollback()

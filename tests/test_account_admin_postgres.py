@@ -65,6 +65,10 @@ def test_create_deactivate_activate_reset_and_revoke(
     service.set_active(identifier, active=True)
     auth_session.expire_all()
     assert auth_session.get(User, identifier).is_active
+    second_session = session_row(user)
+    second_session.token_hash = b"r" * 32
+    auth_session.add(second_session)
+    auth_session.commit()
     replacement = service.passwords.generate_temporary_password()
     service.reset_password(identifier, replacement)
     auth_session.expire_all()
@@ -72,6 +76,7 @@ def test_create_deactivate_activate_reset_and_revoke(
     assert loaded.must_change_password
     assert service.passwords.verify_and_rehash(replacement, loaded.password_hash).verified
     assert not service.passwords.verify_and_rehash(password, loaded.password_hash).verified
+    assert auth_session.get(UserSession, second_session.id).revoked_at is not None
     events = auth_session.scalars(select(AuditEvent)).all()
     assert len(events) == 4
     assert all(event.actor_user_id is None and event.details["origin"] == "cli" for event in events)

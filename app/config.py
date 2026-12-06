@@ -48,6 +48,7 @@ class AuthSettings(BaseSettings):
     audit_details_max_bytes: int = Field(default=4096, gt=0, le=4096)
     cookie_secure: bool = True
     dev_allow_insecure_cookie: bool = False
+    security_headers_profile: Literal["development", "production"] = "development"
 
     @model_validator(mode="after")
     def validate_auth_profile(self) -> "AuthSettings":
@@ -59,6 +60,12 @@ class AuthSettings(BaseSettings):
             raise ValueError("Тестовый профиль хеширования запрещён в режиме accounts.")
         if not self.cookie_secure and not self.dev_allow_insecure_cookie:
             raise ValueError("Cookie без Secure допустима только в явном режиме разработки.")
+        if self.security_headers_profile == "production" and (
+            not self.cookie_secure
+            or self.dev_allow_insecure_cookie
+            or self.hashing_profile == "test"
+        ):
+            raise ValueError("Небезопасный или тестовый профиль запрещён в production.")
         memory, parallelism = (
             (self.test_argon2_memory_kib, self.test_argon2_parallelism)
             if self.hashing_profile == "test"

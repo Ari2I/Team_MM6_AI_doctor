@@ -15,7 +15,9 @@ def excluded(directory: str, names: list[str]) -> set[str]:
     return {
         name
         for name in names
-        if name
+        if name.startswith(".")
+        and name not in {".github", ".gitignore", ".dockerignore", ".env.example"}
+        or name
         in {
             "certs",
             ".git",

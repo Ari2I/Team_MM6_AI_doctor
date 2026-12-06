@@ -35,6 +35,9 @@ UPGRADE_SQL = (
             CONSTRAINT ck_users_password_scheme CHECK (password_scheme = 'argon2id'),
             CONSTRAINT ck_users_temporary_password CHECK (NOT must_change_password OR
     temporary_password_expires_at IS NOT NULL),
+            CONSTRAINT ck_users_temporary_password_expiry CHECK (
+                temporary_password_expires_at IS NULL OR
+                temporary_password_expires_at > password_changed_at),
             UNIQUE (login)
     )
     """,
@@ -125,7 +128,7 @@ UPGRADE_SQL = (
             user_agent TEXT DEFAULT '' NOT NULL,
             details JSONB DEFAULT '{}' NOT NULL,
             request_id UUID,
-            PRIMARY KEY (id, occurred_at),
+            PRIMARY KEY (occurred_at, id),
             CONSTRAINT ck_audit_action CHECK (action IN ('login.success', 'login.failure',
     'logout', 'session.revoked', 'session.revoke_all', 'account.locked', 'account.unlocked',
     'password.changed', 'password.reset_requested', 'password.reset_completed',

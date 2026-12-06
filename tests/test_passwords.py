@@ -134,6 +134,8 @@ def test_temporary_password_and_comparison(password_service: PasswordService) ->
         {"password_max_length": 129},
         {"session_idle_seconds": 90000},
         {"cookie_secure": False},
+        {"security_headers_profile": "production", "dev_allow_insecure_cookie": True},
+        {"security_headers_profile": "production", "hashing_profile": "test"},
         {"argon2_memory_kib": 64},
         {"hashing_profile": "test", "test_argon2_memory_kib": 8, "test_argon2_parallelism": 2},
     ],
