@@ -20,6 +20,33 @@ class OfficialClient(FakeClient):
         return response
 
 
+@pytest.mark.parametrize(
+    "passport,accepted",
+    [("I10/I11/I12/I13/I15/I95.2", True), ("I10, I11, I12", True),
+     ("I10, I11/I12", True), ("I10/I12/I95.2", False)],
+)
+def test_official_passport_code_list(monkeypatch, passport, accepted):
+    from llm_rag.ml2 import official
+
+    def public_json(operation, **kwargs):
+        if operation == "GetJsonClinrecs":
+            return [dict(id="7_2", age=3, status=0, apply_status="Применяется",
+                         name="Гипертензия", Mkb=["I11"], publish_date="2026-01-01")]
+        return dict(id="7_2", adult=True, child=True, name="Гипертензия", status=0,
+                    apply_status="Применяется", publish_date="2026-01-01", mkb=passport,
+                    obj={"sections": [dict(title="3. Лечение", content="<p>Фрагмент</p>")]})
+
+    monkeypatch.setattr(official, "_get", public_json)
+    sources = official.ClinicalSources()
+    candidates = list(sources.candidates("I11.0", None))
+    if accepted:
+        rec = official.select_edition(sources, candidates, code="I11.0", age=None, edition="7_2")
+        assert "I11" in rec.recommendation.icd10
+    else:
+        with pytest.raises(official.SelectionError, match="Паспорт"):
+            official.select_edition(sources, candidates, code="I11.0", age=None, edition="7_2")
+
+
 def test_facade_builds_resources_from_current_official_edition(monkeypatch, tmp_path):
     from llm_rag import runtime
     from llm_rag.ml2 import official
