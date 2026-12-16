@@ -113,17 +113,38 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         **os.environ,
     }
     data = default_data_dir()
+    managed = options.clinical_dir or settings.get("RAG_CLINICAL_DIR")
+    prepared = metadata = None
     try:
-        registry = _registry(data / "cache/grls", deadline)
+        if managed:
+            from llm_rag.clinical_rag.sync import config, paths
+
+            base, settings = config()
+            settings["RAG_CLINICAL_DIR"] = managed
+            folder, registry_path = paths(base, settings)
+            registry = RegistrySnapshot.load(registry_path)
+        else:
+            registry = _registry(data / "cache/grls", deadline)
     except (ValueError, OSError, httpx.HTTPError):
         return IntegrationResources(verify_ssl_certs=verify_ssl_certs)
     # Расширять список публичных синонимов можно только настройкой развёртывания.
     terms = settings.get("RAG_NETWORK_TERMS")
     policy = NetworkPolicy.load(terms) if terms else NetworkPolicy()
-    snapshot, issues, titles = _clinical(
-        request, registry, ClinicalSources(deadline), deadline, links,
-        diagnosis_aliases=policy.diagnosis_aliases,
-    )
+    if managed:
+        from llm_rag.clinical_rag.bridge import prepare
+        import sqlite3
+
+        try:
+            snapshot, issues, titles, prepared, metadata = prepare(
+                request, registry, deadline, links, policy.diagnosis_aliases, folder, settings
+            )
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+            return IntegrationResources(verify_ssl_certs=verify_ssl_certs)
+    else:
+        snapshot, issues, titles = _clinical(
+            request, registry, ClinicalSources(deadline), deadline, links,
+            diagnosis_aliases=policy.diagnosis_aliases,
+        )
     policy = NetworkPolicy(
         tuple(sorted(set(policy.diagnoses) | titles)),
         tuple(sorted(set(policy.inns) | {r.mnn for r in registry.registrations if r.mnn})),
@@ -149,7 +170,7 @@ def prepare_resources(request, verify_ssl_certs, options, start):
     if ca and root and not Path(ca).is_absolute():
         ca = str(root / ca)
     settings["GIGACHAT_CA_BUNDLE_FILE"] = ca
-    model = settings.get("GIGACHAT_MODEL") or "GigaChat-2"
+    model = "GigaChat-2-Pro" if managed else settings.get("GIGACHAT_MODEL") or "GigaChat-2"
 
     def provider():
         return ML2GigaChatProvider(
@@ -184,7 +205,9 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         source_issues=issues,
         approved_corpus=approved,
         provider_factory=provider,
-        embedding_factory=embeddings,
+        embedding_factory=None if managed else embeddings,
+        prepared_pairs=prepared,
+        vector_metadata=metadata,
         verify_ssl_certs=verify_ssl_certs,
         pro_evidence=model == "GigaChat-2-Pro",
     )

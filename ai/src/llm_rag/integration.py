@@ -44,6 +44,8 @@ class IntegrationResources:
     source_issues: dict | None = None
     verify_ssl_certs: bool = True
     pro_evidence: bool = False
+    prepared_pairs: dict | None = None
+    vector_metadata: object | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,7 @@ class IntegrationOptions:
     max_calls: int = 100
     max_tokens: int = 500000
     max_context_bytes: int = 100000
+    clinical_dir: str | None = None
 
     def __post_init__(self):
         from math import isfinite
@@ -229,7 +232,11 @@ def _analyze_request(
     if provider is not None:
         from llm_rag.ml2.classifier import gigachat_completer
 
-        if use_pro:
+        if use_pro and resources.prepared_pairs is not None:
+            from llm_rag.clinical_rag.engines import LivePro
+
+            invoke = LivePro.from_provider(provider)
+        elif use_pro:
             from llm_rag.ml2.pro_evidence import SCHEMA
 
             def invoke(system, user):
@@ -397,6 +404,8 @@ def _analyze_request(
                     from llm_rag.integration_budget import BudgetExhausted
                     raise BudgetExhausted("Бюджет заявки исчерпан.")
 
+            prepared = (resources.prepared_pairs or {}).get((link.item_id, link.diagnosis_id))
+            managed = resources.prepared_pairs is not None and use_pro
             evaluation = pipeline.evaluate_pair(
                 request_id=request.request_id,
                 item_id=purchase.item_id,
@@ -404,12 +413,18 @@ def _analyze_request(
                 trade_name=purchase.name,
                 dosage=purchase.dosage,
                 context=context,
-                fragments=fragments,
+                fragments=() if managed else fragments,
                 evidence_limits={
                     "max_context_bytes": options.max_context_bytes, "similarities": similarities,
                     "checkpoint": checkpoint, "pro": use_pro,
-                } if provider is not None and approved is None else None,
+                } if provider is not None and approved is None and not managed else None,
             )
+            if managed and prepared is not None:
+                from llm_rag.clinical_rag.bridge import classify
+
+                vector_search_used |= bool(prepared[0].direct_count)
+                if provider is not None and issue is None:
+                    evaluation = classify(prepared, evaluation, complete, context)
             if budget.exhausted:
                 pending.append(UnprocessedPair(**identity, reason="BUDGET_EXHAUSTED"))
                 continue
@@ -569,6 +584,8 @@ def _analyze_request(
                     pair.reasons.append(
                         failure or ("BUDGET_EXHAUSTED" if budget.exhausted else "AI_INVALID_RESPONSE")
                     )
+    if resources.vector_metadata is not None and vector_search_used:
+        embedder = resources.vector_metadata
     report = _public_report(request, pairs, pending, costs)
     return IntegrationResult(
         request=request,
