@@ -45,6 +45,7 @@ class IntegrationResources:
     verify_ssl_certs: bool = True
     pro_evidence: bool = False
     prepared_pairs: dict | None = None
+    source_actions: dict | None = None
     vector_metadata: object | None = None
 
 
@@ -204,7 +205,9 @@ def _analyze_request(
     approved = (
         Corpus.model_validate(resources.approved_corpus.model_dump()) if resources.approved_corpus else None
     )
-    use_pro = resources.pro_evidence and approved is None
+    # A partial corpus must not route uncovered managed pairs through the
+    # legacy prompt, which lacks the selected edition's packet boundaries.
+    use_pro = resources.pro_evidence and (approved is None or resources.prepared_pairs is not None)
     if use_pro:
         from llm_rag.ml2.pro_evidence import pro_policy_fingerprint as policy_fingerprint
     else:
@@ -320,6 +323,11 @@ def _analyze_request(
                         decision=category_decision(None, None),
                         evidence_status="SOURCE_CONFLICT" if issue == "DIAGNOSIS_MISMATCH" else "INSUFFICIENT_DATA",
                         reasons=[issue, "FORM_MISMATCH"] if form.status == "MISMATCH" else [issue],
+                        staff_actions=(
+                            [action] if (action := (resources.source_actions or {}).get(
+                                (link.item_id, link.diagnosis_id)
+                            )) else []
+                        ),
                         inn=resolved.mnn,
                         form_status=form.status,
                         form_reason=form.reason,
@@ -406,6 +414,18 @@ def _analyze_request(
 
             prepared = (resources.prepared_pairs or {}).get((link.item_id, link.diagnosis_id))
             managed = resources.prepared_pairs is not None and use_pro
+            # A locally approved corpus must not supply a letter if the selected
+            # guideline contains no primary mention of the resolved ingredient.
+            if approved is not None and prepared and prepared[0].status == "NO_MENTION":
+                pairs.append(IntegrationPair(
+                    **identity,
+                    decision=category_decision(None, None),
+                    evidence_status="UNCONFIRMED",
+                    reasons=["NO_EVIDENCE"] + (["FORM_MISMATCH"] if form.status == "MISMATCH" else []),
+                    inn=resolved.mnn, form_status=form.status, form_reason=form.reason,
+                    staff_actions=["МНН не найдено в выбранной редакции. Проверьте основание вручную."],
+                ))
+                continue
             evaluation = pipeline.evaluate_pair(
                 request_id=request.request_id,
                 item_id=purchase.item_id,
@@ -413,7 +433,7 @@ def _analyze_request(
                 trade_name=purchase.name,
                 dosage=purchase.dosage,
                 context=context,
-                fragments=() if managed else fragments,
+                fragments=() if managed and provider is not None else fragments,
                 evidence_limits={
                     "max_context_bytes": options.max_context_bytes, "similarities": similarities,
                     "checkpoint": checkpoint, "pro": use_pro,
@@ -423,7 +443,7 @@ def _analyze_request(
                 from llm_rag.clinical_rag.bridge import classify
 
                 vector_search_used |= bool(prepared[0].direct_count)
-                if provider is not None and issue is None:
+                if issue is None and (provider is not None or not prepared[0].direct_count):
                     evaluation = classify(prepared, evaluation, complete, context)
             if budget.exhausted:
                 pending.append(UnprocessedPair(**identity, reason="BUDGET_EXHAUSTED"))
@@ -448,7 +468,7 @@ def _analyze_request(
                 context=context,
                 dosage_check=evaluation.dosage_check,
             )
-            if inp.citations and not use_pro:
+            if inp.citations and (not use_pro or evaluation.rule_applied):
                 unapproved = not evaluation.rule_applied
                 if unapproved:
                     # Сверка текста цитаты не устанавливает её клиническую применимость.

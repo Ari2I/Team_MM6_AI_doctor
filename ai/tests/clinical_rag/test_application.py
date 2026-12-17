@@ -101,6 +101,16 @@ def test_multiple_diagnoses_no_double_count_children_and_unlinked(sample):
     assert len(data["rows"]) == 5
 
 
+def test_unknown_diagnosis_blocks_even_with_valid_icd(sample):
+    app, card = sample
+    book = load_workbook(card)
+    book["Диагнозы"]["B2"] = "Другой диагноз"
+    book.save(card)
+    app.live = lambda *_: pytest.fail("No network")
+    rows = app.run(card)["rows"]
+    assert rows and all(r["status"] == "DIAGNOSIS_MISMATCH" and r["category"] is None for r in rows)
+
+
 def test_code_conflict(sample):
     app, card = sample
     book = load_workbook(card)
@@ -153,6 +163,12 @@ def test_embeddings_only_allow_source_strings(sample):
     [
         ("<p>Фиктозол относится к группе МБА.</p><p>Рекомендуется МБА для лечения заболевания.</p>", "А", 2),
         ("<p>Рекомендуется МБА для лечения заболевания.</p>", None, 0),
+        (
+            "<p>Фиктозол относится к группе учебных средств.</p>"
+            "<p>Рекомендуются препараты группы учебных средств для лечения заболевания.</p>",
+            "А",
+            2,
+        ),
         ("<p>Рекомендуется фиктозол для уменьшения боли.</p>", "Б", 1),
         ("<p>Для лечения заболевания эффективность не доказана у фиктозола.</p>", "В", 1),
         ("<p>Фиктозол упомянут в протоколе исследования.</p>", None, 0),
@@ -180,12 +196,13 @@ def test_local_role_boundary(tmp_path, html, letter, citations):
         assert result.proposed_category == letter and len(result.citations) == citations
 
 
-def test_managed_facade(sample, tmp_path, monkeypatch):
+@pytest.fixture
+def managed(sample, tmp_path, monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from llm_rag.clinical_rag import sync
     from llm_rag.clinical_rag.dense import Dense
-    from llm_rag.integration import IntegrationOptions, analyze_request
+    from llm_rag.integration import IntegrationOptions
     from llm_rag.integration_excel import read_integration_card
     from llm_rag.ml2.registry import RegistrySnapshot
     from llm_rag import runtime
@@ -215,6 +232,7 @@ def test_managed_facade(sample, tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "default_data_dir", lambda: tmp_path / "empty")
     sync.refresh(root, cfg, RegistrySnapshot.load(registry))
     calls = []
+    public_payloads = []
 
     class Provider:
         def __init__(self, **kw):
@@ -231,6 +249,7 @@ def test_managed_facade(sample, tmp_path, monkeypatch):
 
         def complete_json(self, data, *args):
             calls.append(data["inn"])
+            public_payloads.append(data)
             if data["inn"] == "Кетопрофен":
                 ref = next(
                     (
@@ -259,6 +278,15 @@ def test_managed_facade(sample, tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "ML2GigaChatProvider", Provider)
     request = read_integration_card(card)
     options = IntegrationOptions(clinical_dir=str(root))
+    return request, options, calls, public_payloads
+
+
+def test_managed_facade(managed):
+    from pathlib import Path
+    from llm_rag.integration import analyze_request
+
+    request, options, calls, public_payloads = managed
+    root = Path(options.clinical_dir)
     result = analyze_request(request, options=options)
     assert result.retrieval_info.method == "vector"
     assert result.pairs[0].decision.proposed_category == "А"
@@ -267,6 +295,200 @@ def test_managed_facade(sample, tmp_path, monkeypatch):
     assert set(calls) == {"Кетопрофен", "Дроперидол"}
     assert "NO_EVIDENCE" in result.pairs[1].reasons
     calls.clear()
+    public_payloads.clear()
+    request.diagnoses[0].name = "Мигрень; тяжелый приступ"
+    request.request_id = "LOCAL_ONLY_42"
+    result = analyze_request(request, options=options)
+    assert result.pairs[0].evidence_status == "VERIFIED"
+    assert result.request.diagnoses[0].name == "Мигрень; тяжелый приступ"
+    assert public_payloads and all(data["diagnosis"] == "Мигрень" for data in public_payloads)
+    serialized = json.dumps(public_payloads, ensure_ascii=False)
+    assert "LOCAL_ONLY_42" not in serialized and "тяжелый приступ" not in serialized
+    assert "DEMO-01" not in serialized
+    calls.clear()
+    request.diagnoses[0].recommendation_edition = "295_3"
+    result = analyze_request(request, options=options)
+    assert not calls and all("NEEDS_REVIEW" in p.reasons for p in result.pairs)
+    assert "295_4" in result.pairs[0].staff_actions[0]
+    request.diagnoses[0].recommendation_edition = "295_4"
+    request.diagnoses[0].name = "Мигрень; другой диагноз"
+    result = analyze_request(request, options=options)
+    assert not calls and all("DIAGNOSIS_MISMATCH" in p.reasons for p in result.pairs)
     (root / "current.json").write_text("{}")
     result = analyze_request(request, options=options)
     assert not calls and all("SOURCE_ERROR" in pair.reasons for pair in result.pairs)
+
+
+@pytest.mark.parametrize("damage", ["missing", "expired", "corrupt", "missing_vectors"])
+def test_managed_snapshot_required_before_classification(managed, damage):
+    from pathlib import Path
+    from llm_rag.integration import analyze_request
+
+    request, options, calls, _ = managed
+    root = Path(options.clinical_dir)
+    pointer = root / "current.json"
+    state = json.loads(pointer.read_bytes())
+    if damage == "missing":
+        pointer.unlink()
+    elif damage == "expired":
+        pointer.write_text(json.dumps(dict(state, checked=0)))
+    elif damage == "corrupt":
+        (root / state["generation"] / "links.json").write_text("{}")
+    else:
+        (root / "dense.sqlite").unlink()
+    result = analyze_request(request, options=options)
+    assert not calls and result.usage.calls == 0
+    assert len(result.pairs) == 3 and all("SOURCE_ERROR" in pair.reasons for pair in result.pairs)
+    assert all(pair.decision.classification_basis == "NONE" for pair in result.pairs)
+
+
+def test_managed_mode_is_opt_in(sample, tmp_path, monkeypatch):
+    from time import monotonic
+    from llm_rag import runtime
+    from llm_rag.ml2.registry import RegistrySnapshot
+    from llm_rag.integration import IntegrationOptions
+    from llm_rag.integration_excel import read_integration_card
+
+    _, card = sample
+    monkeypatch.delenv("RAG_CLINICAL_DIR", raising=False)
+    monkeypatch.delenv("RAG_NETWORK_TERMS", raising=False)
+    monkeypatch.setattr(runtime, "source_root", lambda: None)
+    monkeypatch.setattr(runtime, "default_data_dir", lambda: tmp_path)
+    registry = RegistrySnapshot.load(tmp_path / "registry.json")
+    monkeypatch.setattr(runtime, "_registry", lambda *args: registry)
+    seen = []
+
+    def legacy(*args, **kwargs):
+        seen.append(args[1])
+        return None, {}, set()
+
+    monkeypatch.setattr(runtime, "_clinical", legacy)
+    resources = runtime.prepare_resources(
+        read_integration_card(card), True, IntegrationOptions(), monotonic()
+    )
+    assert seen == [registry] and resources.prepared_pairs is None
+    assert resources.embedding_factory is not None
+
+
+@pytest.mark.parametrize("required", [{}, {"severity": "тяжёлая"}])
+def test_installed_rules_respect_no_mention_and_uncovered_pairs_use_pro(
+    managed, tmp_path, monkeypatch, required
+):
+    from types import SimpleNamespace
+    from llm_rag import runtime
+    from llm_rag.integration import analyze_request
+
+    request, options, calls, payloads = managed
+    request.diagnoses[0].name = "Мигрень; тяжелый приступ"
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    (folder / "current.json").write_text("{}")
+    path = folder / "approved.json"
+    fragments = []
+    for inn in ("Кетопрофен", "Метформин"):
+        quote = f"Синтетическое правило для {inn}"
+        fragments.append(
+            dict(
+                fragment_id=inn,
+                source_id="manual",
+                inn=inn,
+                location="1",
+                text=quote,
+                diagnosis=request.diagnoses[0].name,
+                required_context=required,
+                assertions=[
+                    dict(
+                        claim_id=inn,
+                        kind="CATEGORY",
+                        category="Б",
+                        dosage_status=None,
+                        dosage=None,
+                        upstream_reason=quote,
+                        text=quote,
+                        quote=quote,
+                    )
+                ],
+            )
+        )
+    path.write_text(
+        json.dumps(
+            dict(
+                corpus_version="approved",
+                sources=[dict(source_id="manual", title="Правила", source_type="PROTOCOL", version="1")],
+                fragments=fragments,
+            )
+        )
+    )
+    stub = SimpleNamespace(
+        manifest=SimpleNamespace(resources=[SimpleNamespace(resource_id="rules", kind="corpus")]),
+        resource_path=lambda _: path,
+    )
+    monkeypatch.setattr(runtime, "load_data", lambda _: stub)
+    result = analyze_request(request, options=options)
+    assert result.manifest.corpus.version == "approved"
+    rule, absent, uncovered = result.pairs
+    if required:
+        assert "NEEDS_CONTEXT" in rule.reasons and rule.decision.classification_basis == "NONE"
+    else:
+        assert rule.decision.upstream_rule_category == "Б" and rule.decision.proposed_category is None
+    assert absent.decision.classification_basis == "NONE" and "NO_EVIDENCE" in absent.reasons
+    assert uncovered.inn == "Дроперидол" and set(calls) == {uncovered.inn}
+    assert all(p["diagnosis"] == "Мигрень" for p in payloads)
+
+
+def test_benchmark_replays_one_snapshot_without_model_calls(managed, monkeypatch):
+    from pathlib import Path
+    from llm_rag.clinical_rag import benchmark, sync
+    from llm_rag.ml2.registry import RegistrySnapshot
+
+    request, options, calls, _ = managed
+    _, cfg = sync.config()
+    root = Path(options.clinical_dir)
+    registry = RegistrySnapshot.load(Path(cfg["RAG_CLINICAL_REGISTRY"]))
+    reference = []
+    for link in request.links:
+        reference.append(
+            dict(
+                request_id=request.request_id,
+                item_id=link.item_id,
+                diagnosis_id=link.diagnosis_id,
+                expected_category=None,
+                excerpts=[],
+                supporting_ids=[],
+            )
+        )
+    excerpt = dict(
+        id="1",
+        edition="295_4",
+        official=dict(
+            edition="295_4",
+            paragraphs=[{"text": "Кетопрофен рекомендуется для лечения заболевания."}],
+        ),
+    )
+    reference[0].update(expected_category="А", supporting_ids=["1"], excerpts=[excerpt])
+    gold = {"links": reference}
+    reads = []
+
+    def read(*args, **kwargs):
+        reads.append(1)
+        return sync.current(*args, **kwargs)
+
+    monkeypatch.setattr(benchmark, "current", read)
+    variants = benchmark.replay(iter([request]), gold, root, cfg, registry, compare=True)
+    assert not calls and len(reads) == 1
+    assert set(variants) == {"fts", "fts_lite", "hybrid"}
+    for report in variants.values():
+        assert report["outcomes"] == {"READY": 2, "NO_MENTION": 1}
+        assert report["positive_delivered"] == report["available"] == 1
+        assert report["packets"] >= 2
+    with pytest.raises(ValueError, match="Duplicate or unknown"):
+        benchmark.replay([request, request], gold, root, cfg, registry)
+    pointer = root / "current.json"
+    state = json.loads(pointer.read_bytes())
+    pointer.write_text(json.dumps(dict(state, checked=0)))
+    with pytest.raises(ValueError, match="refresh"):
+        benchmark.replay([request], gold, root, cfg, registry)
+    assert benchmark.replay([request], gold, root, cfg, registry, archived=True)["expired"]
+    pointer.write_text(json.dumps(dict(state, checked=state["checked"] + 86400)))
+    with pytest.raises(ValueError, match="timestamp"):
+        benchmark.replay([request], gold, root, cfg, registry, archived=True)

@@ -46,8 +46,8 @@ def packets_for(result: Retrieval, title: str, *, focused=False):
     # context blocks are only sent once in a packet.
     bundles = []
     for hit in sorted(result.hits, key=lambda h: (not h.caution, h.block.ordinal)):
-        # A standalone vector-only neighbour cannot justify a role. Keep it
-        # in the search report, and keep source context attached to each anchor.
+        # Skip unflagged lexical context in focused mode. Each selected anchor
+        # still carries its own complete local context.
         if focused and hit.reason == "context" and not hit.caution:
             continue
         members = tuple(fragment(b) for b in (hit.block, *hit.related))
@@ -61,12 +61,13 @@ def packets_for(result: Retrieval, title: str, *, focused=False):
         max_fragments=12,
         format_prompt=pro_prompt,
     )
-    # The shared packer deduplicates against all earlier fragments. A proof
-    # distributed over different prompts is not a complete bundle for Pro.
-    together = [{fragment.fragment_id for fragment in packet} for packet in packets]
+    # Check the final prompts independently of the shared packer.
+    locations = {}
+    for number, packet in enumerate(packets):
+        for fragment in packet:
+            locations.setdefault(fragment.fragment_id, set()).add(number)
     for bundle in bundles:
-        required = {fragment.fragment_id for fragment in bundle.fragments}
-        if not any(required <= ids for ids in together):
+        if not set.intersection(*(locations.get(f.fragment_id, set()) for f in bundle.fragments)):
             raise EvidenceContextLimit("EVIDENCE_BUNDLE_SPLIT")
     return packets
 

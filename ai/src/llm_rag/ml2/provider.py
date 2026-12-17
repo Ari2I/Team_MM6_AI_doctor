@@ -48,6 +48,7 @@ class ML2GigaChatProvider(GigaChatProvider):
 
     def complete_json(self, context: dict, instructions: str, schema: dict) -> dict:
         self.last_total_tokens = None
+        self.last_finish_reason = None
         from llm_rag.network_policy import prepare_classification
         context=prepare_classification(context,self.network_policy)
         try:
@@ -88,6 +89,7 @@ class ML2GigaChatProvider(GigaChatProvider):
             if len(response.choices) != 1:
                 raise ProviderError("GIGACHAT_INVALID_COMPLETION")
             choice = response.choices[0]
+            self.last_finish_reason = choice.finish_reason
             if choice.finish_reason != "stop":
                 raise ProviderError("GIGACHAT_INCOMPLETE_COMPLETION")
             message = choice.message

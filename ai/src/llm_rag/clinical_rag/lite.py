@@ -130,6 +130,9 @@ class Lite:
         self.provider = provider
         self.calls = 0
         self.skipped = []
+        self.skip_reasons = []
+        self.tokens = 0
+        self.unmetered = 0
 
     def close(self):
         if self.provider:
@@ -164,7 +167,14 @@ class Lite:
         for attempt in range(3):
             try:
                 self.calls += 1
-                return self.provider.complete_json({"fragments": fragments}, PROMPT, SCHEMA)
+                try:
+                    return self.provider.complete_json({"fragments": fragments}, PROMPT, SCHEMA)
+                finally:
+                    tokens = getattr(self.provider, "last_total_tokens", None)
+                    if type(tokens) is int and tokens >= 0:
+                        self.tokens += tokens
+                    else:
+                        self.unmetered += 1
             except Exception as exc:
                 if (
                     attempt == 2
@@ -175,7 +185,7 @@ class Lite:
                     raise RuntimeError(f"Lite: {code}") from None
                 sleep(2**attempt)
 
-    def resolve(self, batch, title, edition):
+    def resolve(self, batch, title, edition, depth=0):
         key = sha256(
             json.dumps([self.model, PROMPT, SCHEMA, edition, title, batch], sort_keys=True).encode()
         ).hexdigest()
@@ -185,17 +195,25 @@ class Lite:
         try:
             answer = self.request(batch, title, edition)
         except RuntimeError as error:
-            if str(error) == "Lite: GIGACHAT_INCOMPLETE_COMPLETION" or (
-                len(batch) == 1 and str(error).startswith("Lite: GIGACHAT_INVALID")
-            ):
-                self.skipped.append((edition, [b[0] for b in batch]))
-                return {"links": []}
-            if len(batch) < 2 or not str(error).startswith("Lite: GIGACHAT_INVALID"):
+            incomplete = str(error) == "Lite: GIGACHAT_INCOMPLETE_COMPLETION"
+            if not incomplete and not str(error).startswith("Lite: GIGACHAT_INVALID"):
                 raise
+            # A length limit may be retried on smaller batches. Never resubmit
+            # a filtered or otherwise interrupted answer as smaller prompts.
+            reason = getattr(self.provider, "last_finish_reason", None)
+            if len(batch) == 1 or depth >= 4 or (incomplete and reason != "length"):
+                self.skipped.append((edition, [b[0] for b in batch]))
+                # Record only known protocol values, never response bodies.
+                if incomplete:
+                    reason = reason if reason in ("length", "blacklist", "content_filter") else "unknown"
+                else:
+                    reason = str(error)
+                self.skip_reasons.append(reason)
+                return {"links": []}
             mid = len(batch) // 2
             failures = len(self.skipped)
-            left = self.resolve(batch[:mid], title, edition)["links"]
-            right = self.resolve(batch[mid:], title, edition)["links"]
+            left = self.resolve(batch[:mid], title, edition, depth + 1)["links"]
+            right = self.resolve(batch[mid:], title, edition, depth + 1)["links"]
             left = [
                 item
                 for item in left

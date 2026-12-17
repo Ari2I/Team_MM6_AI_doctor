@@ -1,12 +1,12 @@
 """Model callbacks. Only verified public source fragments cross the model boundary."""
 
 import json
+from copy import deepcopy
 import os
 import re
 from pathlib import Path
 from dotenv import dotenv_values
 
-from copy import deepcopy
 from llm_rag.ml2.pro_evidence import SCHEMA, _ACTS
 from llm_rag.ml2.provider import ML2GigaChatProvider
 from llm_rag.network_policy import NetworkPolicy
@@ -57,18 +57,8 @@ class LivePro:
                 del item["properties"][key]
                 item["required"].remove(key)
             item["properties"]["role"] = {"enum": list(_ACTS)}
-            # Keep purpose as a literal source span. Extraction candidates are copied,
-            # never generated; the validator rechecks the span against the chosen ref.
-            choices = [""]
-            for f in data["fragments"]:
-                for s in f["sentences"]:
-                    if not mentions(s["text"], data["inn"]):
-                        continue
-                    for pattern, *_ in _ROLES:
-                        for match in re.finditer(pattern, s["text"], re.I):
-                            choices.append(match[0])
-            if len(choices) > 1:
-                item["properties"]["purpose"] = {"type": "string", "enum": list(dict.fromkeys(choices))}
+            # The purpose can belong to a group-only sentence. An enum based on
+            # direct INN hits would exclude it. parse_claims checks the source span.
             instruction = (
                 system.split("action recommend")[0]
                 + """
@@ -78,6 +68,8 @@ SUPPORTIVE_TREATMENT — облегчение отдельного симпто�
 EXPLICITLY_NOT_RECOMMENDED — ограничение применения. MENTIONED_ONLY — простое упоминание.
 Не считай название в таблице самостоятельной рекомендацией. Не переноси выводы о других МНН.
 Укажи цель строго копированием из предложения ref, сохраняя падеж, регистр, сокращения.
+Для оборота «для облегчения симптомов» значение purpose — «для облегчения симптомов».
+Всегда включай исходный предлог «для», если с него начинается цель. Проверь дословное вхождение в ref.
 Если цели в этом предложении нет, верни пустую строку. Условиями считаются только ограничения применимости.
 Список conditions пуст, если ограничений нет. Не включай в него цель, дозировку или само назначение.
 Если предложение лишь перечисляет лекарство, дозу, форму или результаты сравнения, используй MENTIONED_ONLY.
@@ -149,7 +141,7 @@ def local_extract(system, payload):
                     re.search(r"\bэффективность\b.{0,100}\bне (?:доказана|установлена)\b", text, re.I)
                 )
                 if not negative and (
-                    not re.match(r"^[-•\s]*(?:рекомендуется|рекомендован[ао]?)\b", text, re.I)
+                    not re.match(r"^[-•\s]*(?:рекоменду(?:ется|ются)|рекомендован[аоы]?)\b", text, re.I)
                     or re.search(r"\bне\b", text, re.I)
                 ):
                     continue

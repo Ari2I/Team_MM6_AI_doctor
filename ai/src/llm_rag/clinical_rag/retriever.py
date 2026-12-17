@@ -20,6 +20,14 @@ _CAUTION = re.compile(
 )
 
 
+_CONDITION = re.compile(
+    r"\b(?:если|при условии|при наличии|при отсутствии|в случае|во время беременности|"
+    r"детям|взрослым|младше|старше|до достижения|в возрасте|при непереносимости)\b"
+    r"|\b\d+(?:[.,]\d+)?\s*(?:лет|год[а]?|месяц(?:а|ев)?)\b",
+    re.I,
+)
+
+
 @dataclass(frozen=True)
 class Hit:
     block: Block
@@ -34,7 +42,9 @@ class Hit:
             self.reason == "semantic"
             and not self.caution
             and not any(
-                _CAUTION.search(b.text + " " + b.context) for b in (self.block, *self.related)
+                _CAUTION.search(text) or _CONDITION.search(text)
+                for b in (self.block, *self.related)
+                for text in (b.text, b.context)
             )
         )
 

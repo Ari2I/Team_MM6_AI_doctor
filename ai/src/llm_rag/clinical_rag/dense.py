@@ -2,6 +2,7 @@
 
 from array import array
 from hashlib import sha256
+from pathlib import Path
 import math
 import sqlite3
 from time import sleep
@@ -58,11 +59,15 @@ class Dense:
     dimension = 2560
     revision = "EmbeddingsGigaR"
 
-    def __init__(self, path, cfg, *, batch=32, transport=None):
-        self.db = sqlite3.connect(path, timeout=30)
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS cache (model TEXT,key TEXT,vec BLOB NOT NULL, PRIMARY KEY(model,key))"
-        )
+    def __init__(self, path, cfg, *, batch=32, transport=None, readonly=False):
+        self.readonly = readonly
+        if readonly:
+            self.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        else:
+            self.db = sqlite3.connect(path, timeout=30)
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS cache (model TEXT,key TEXT,vec BLOB NOT NULL, PRIMARY KEY(model,key))"
+            )
         self.cfg = cfg
         self.batch = batch
         self.client = transport
@@ -128,9 +133,21 @@ class Dense:
             self.db.executemany("INSERT OR REPLACE INTO cache VALUES(?,?,?)", rows)
 
     def warm(self, blocks):
-        texts = dict.fromkeys(t for b in blocks for t in chunks(b))
-        existing = {r[0] for r in self.db.execute("SELECT key FROM cache WHERE model=?", (self.version,))}
-        missing = [t for t in texts if digest(t) not in existing]
+        if self.readonly:
+            raise ValueError("This index is read-only")
+        texts = {digest(t): t for b in blocks for t in chunks(b)}
+        keys = list(texts)
+        # Query only the hashes in this edition, even on a large shared cache.
+        for start in range(0, len(keys), 500):
+            part = keys[start : start + 500]
+            slots = ",".join("?" for _ in part)
+            rows = self.db.execute(
+                f"SELECT key FROM cache WHERE model=? AND length(vec)=? AND key IN ({slots})",
+                (self.version, self.dimension * array("f").itemsize, *part),
+            )
+            for (key,) in rows:
+                del texts[key]
+        missing = list(texts.values())
         for offset in range(0, len(missing), self.batch):
             self._request(missing[offset : offset + self.batch])
         return len(missing)

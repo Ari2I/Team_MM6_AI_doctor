@@ -73,6 +73,8 @@ Alembic, PostgreSQL 16, React/TypeScript/Vite, nginx.
 
 ## Документация
 
+- [Гибридный поиск по подготовленной базе КР](ai/src/llm_rag/clinical_rag/README.md)
+  и [запуск API с фоновым обновлением индекса](ai/src/llm_rag/clinical_rag/COMPOSE.md).
 - [Локальная установка и техническая проверка инфраструктуры](docs/installation.md).
 - [GigaChat, CA, постоянные данные и сборка защиты](docs/network-setup.md).
 - [Окружение разработчика, тесты, PostgreSQL и smoke](docs/development.md).

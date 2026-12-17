@@ -106,6 +106,50 @@ def test_pro_replay_checks_refs_and_keeps_context_local(tmp_path):
     assert evaluate(result, TITLE, failure).status == "PROVIDER_ERROR"
 
 
+@pytest.mark.parametrize(
+    "definition,expected",
+    [
+        ("Фиктозол относится к группе учебных средств.", "А"),
+        ("Фиктозол не относится к группе учебных средств.", None),
+        ("Фиктозол относится к группе других учебных средств.", None),
+        ("Фиктозол упоминается в описании учебных средств.", None),
+        ("Фиктозол + Имитол относится к группе учебных средств.", None),
+        ("Фиктозол относится к группе учебных средств только при обострении.", None),
+    ],
+)
+def test_full_group_name_needs_exact_membership(tmp_path, definition, expected):
+    recommendation = "Препараты группы учебных средств рекомендуются для лечения заболевания."
+    html = f"<p>{definition}</p><p>Раздел.</p><p>Комментарий.</p><p>{recommendation}</p>"
+    with ClinicalIndex(":memory:") as db:
+        prepare(db, source(tmp_path, html))
+        # Even a precomputed link does not replace the membership quote.
+        result = retrieve(db, "1_1", INN, links=[("учебных средств", 1)])
+
+    def complete(system, payload):
+        sentences = [s for f in json.loads(payload)["fragments"] for s in f["sentences"]]
+        return {
+            "claims": [
+                dict(
+                    ref=s["id"],
+                    target_ref=None,
+                    conditions=[],
+                    role="CORE_TREATMENT",
+                    action="recommend",
+                    category="А",
+                    purpose="для лечения заболевания",
+                    explanation="Учебный пример",
+                )
+                for s in sentences
+                if recommendation in s.values()
+            ]
+        }
+
+    decision = evaluate(result, TITLE, complete)
+    assert decision.proposed_category == expected
+    if expected:
+        assert {c.quote for c in decision.citations} == {definition, recommendation}
+
+
 def test_vector_retrieval_sees_blocks_outside_fts(tmp_path):
     class Stub:
         model_id, revision, dimension = "stub", "1", 2

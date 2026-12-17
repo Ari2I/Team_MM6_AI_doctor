@@ -6,15 +6,18 @@ from hashlib import sha256
 import json
 from time import monotonic
 from types import SimpleNamespace
-from llm_rag.corpus import normalize
+from functools import lru_cache
+
 from llm_rag.evidence_snapshot import EvidenceDocument, EvidenceSnapshot
+from llm_rag.ml2.classifier import ClassificationStatus
 from llm_rag.ml2.evidence_selection import EvidenceContextLimit
 from llm_rag.ml2.registry import RegistryIndex
-from .application import catalog, choose
+from .application import MESSAGES, catalog, choose
+from .diagnosis import coding_aliases, match_title
 from .database import ClinicalIndex
 from .dense import Dense
 from .indexer import PARSER_VERSION
-from .pro import evaluate, packets_for
+from .pro import adaptive_packets, evaluate
 from .retriever import retrieve
 from .sync import current
 
@@ -22,7 +25,9 @@ from .sync import current
 def classify(prepared, base, complete, context):
     result, title, packets = prepared
     c = base.classification
-    if base.rule_applied or c.inn != result.inn:
+    # An applicable rule, conflicting rules and missing rule conditions
+    # are all terminal. Only the empty-fragment fallback needs Pro.
+    if base.rule_applied or c.inn != result.inn or c.status != ClassificationStatus.NO_EVIDENCE:
         return base
     value = evaluate(result, title, complete, context=context, prepared=packets)
     return replace(
@@ -39,7 +44,14 @@ def classify(prepared, base, complete, context):
 
 
 def prepare(request, registry, deadline, links, aliases, root, cfg):
-    folder, state = current(root, cfg)
+    return prepare_snapshot(request, registry, deadline, links, aliases, root, cfg, current(root, cfg))
+
+
+def prepare_snapshot(
+    request, registry, deadline, links, aliases, root, cfg, snapshot, *, with_vectors=True, with_lite=True
+):
+    """Select evidence from a checked snapshot. No client or network access here."""
+    folder, state = snapshot
     if not (root / "dense.sqlite").is_file():
         raise ValueError("Missing vector store")
     if state["registry"] != registry.version:
@@ -49,10 +61,18 @@ def prepare(request, registry, deadline, links, aliases, root, cfg):
     index = RegistryIndex(registry)
     diagnoses = {d.diagnosis_id: d for d in request.diagnoses}
     purchases = {p.item_id: p for p in request.purchases}
-    names = {(a.icd10, a.edition, normalize(a.name)): a.name for a in aliases}
+    actions = {}
     issues, documents, prepared, cache = {}, {}, {}, {}
     titles = set()
-    with ClinicalIndex(folder / "index.sqlite") as db, closing(Dense(root / "dense.sqlite", cfg)) as dense:
+    with (
+        ClinicalIndex(folder / "index.sqlite", readonly=True) as db,
+        closing(Dense(root / "dense.sqlite", cfg, readonly=True)) as dense,
+    ):
+
+        @lru_cache(maxsize=None)
+        def local_names(key):
+            return tuple(coding_aliases(db.blocks(key), editions[key]))
+
         if dense.version != state["model"]:
             raise ValueError("Embedding version changed")
         for link in links:
@@ -63,6 +83,22 @@ def prepare(request, registry, deadline, links, aliases, root, cfg):
             p = purchases[link.item_id]
             e, error = choose(d, editions)
             if error:
+                actions[key] = MESSAGES[error]
+                if error == "EDITION_MISSING" and d.recommendation_edition:
+                    number = d.recommendation_edition.partition("_")[0]
+                    alternatives = [a for a in editions.values() if a.key.partition("_")[0] == number]
+                    alternative, problem = choose(
+                        d.model_copy(update={"recommendation_edition": None}),
+                        {a.key: a for a in alternatives},
+                    )
+                    if not problem and match_title(
+                        d.model_copy(update={"recommendation_edition": None}),
+                        alternative,
+                        (*aliases, *local_names(alternative.key)),
+                    ):
+                        actions[key] += (
+                            f" Сверьте актуальную редакцию {alternative.key}. Автозамена отключена."
+                        )
                 issues[key] = (
                     "DIAGNOSIS_MISMATCH"
                     if error == "ICD_MISMATCH"
@@ -71,12 +107,9 @@ def prepare(request, registry, deadline, links, aliases, root, cfg):
                     else "NEEDS_REVIEW"
                 )
                 continue
-            title = (
-                e.title
-                if normalize(d.name) == normalize(e.title)
-                else names.get((d.icd10, e.key, normalize(d.name)))
-            )
+            title = match_title(d, e, aliases) or match_title(d, e, local_names(e.key))
             if not title:
+                actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
                 issues[key] = "DIAGNOSIS_MISMATCH"
                 continue
             titles.add(title)
@@ -92,27 +125,27 @@ def prepare(request, registry, deadline, links, aliases, root, cfg):
                     db,
                     e.key,
                     inn,
-                    dense=dense,
-                    extra=2,
-                    links=edges[e.key].get(inn.casefold().replace("ё", "е"), []),
+                    dense=dense if with_vectors else None,
+                    extra=2 if with_vectors else 0,
+                    links=edges[e.key].get(inn.casefold().replace("ё", "е"), []) if with_lite else (),
                 )
                 if result.fingerprint != f"{PARSER_VERSION}:eligible:{e.digest}" or result.status not in (
                     "CANDIDATES",
                     "NO_MENTION",
                 ):
                     raise ValueError("Invalid retrieval")
-                packets = packets_for(result, title, focused=True)
-                if len(packets) > 4:
-                    raise EvidenceContextLimit("Too many packets")
+                packets = adaptive_packets(result, title)
                 required = {"icd10": d.icd10}
                 if d.recommendation_edition:
                     required["recommendation_edition"] = e.key
                 if e.population in {"Дети", "Взрослые"}:
                     required["age_group"] = e.population
 
-                def scoped(f, identity=identity):
+                # Keep disjoint citation IDs for distinct local contexts. No part of
+                # the user's diagnosis, even a digest, goes into the public prompt.
+                def scoped(f, namespace=len(cache)):
                     return replace(
-                        f, fragment_id=sha256(repr((identity, f.fragment_id)).encode()).hexdigest()[:24]
+                        f, fragment_id=sha256(f"{namespace}/{f.fragment_id}".encode()).hexdigest()[:24]
                     )
 
                 packets = tuple(tuple(scoped(f) for f in packet) for packet in packets)
@@ -135,4 +168,4 @@ def prepare(request, registry, deadline, links, aliases, root, cfg):
         snapshot_version="clinical-" + state["generation"],
         documents=[documents[k] for k in sorted(documents)],
     )
-    return snapshot, issues, titles, prepared, meta
+    return snapshot, issues, titles, prepared, meta, actions

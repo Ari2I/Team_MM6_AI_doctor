@@ -114,7 +114,7 @@ def prepare_resources(request, verify_ssl_certs, options, start):
     }
     data = default_data_dir()
     managed = options.clinical_dir or settings.get("RAG_CLINICAL_DIR")
-    prepared = metadata = None
+    prepared = metadata = actions = None
     try:
         if managed:
             from llm_rag.clinical_rag.sync import config, paths
@@ -135,7 +135,7 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         import sqlite3
 
         try:
-            snapshot, issues, titles, prepared, metadata = prepare(
+            snapshot, issues, titles, prepared, metadata, actions = prepare(
                 request, registry, deadline, links, policy.diagnosis_aliases, folder, settings
             )
         except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
@@ -151,11 +151,6 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         policy.max_payload_bytes,
     )
     allowed = {" ".join(term.casefold().split()) for term in policy.diagnoses}
-    diagnoses = {d.diagnosis_id: d for d in request.diagnoses}
-    for link in links:
-        diagnosis = diagnoses[link.diagnosis_id]
-        if " ".join(diagnosis.name.casefold().split()) not in allowed:
-            issues.setdefault((link.item_id, link.diagnosis_id), "NETWORK_POLICY_DENIED")
     approved = None
     if (data / "current.json").exists():
         installed = load_data(data)
@@ -166,6 +161,19 @@ def prepare_resources(request, verify_ssl_certs, options, start):
             approved = Corpus.model_validate_json(
                 installed.resource_path(corpora[0].resource_id).read_bytes()
             )
+    diagnoses = {d.diagnosis_id: d for d in request.diagnoses}
+    for link in links:
+        key = (link.item_id, link.diagnosis_id)
+        # Only the managed Pro adapter substitutes an official title. Other
+        # paths must still pass the original allowlist check.
+        if prepared is not None:
+            if key not in prepared:
+                continue
+            term = prepared[key][1]
+        else:
+            term = diagnoses[link.diagnosis_id].name
+        if " ".join(term.casefold().split()) not in allowed:
+            issues.setdefault(key, "NETWORK_POLICY_DENIED")
     ca = settings.get("GIGACHAT_CA_BUNDLE_FILE") or settings.get("GIGACHAT_CA_BUNDLE")
     if ca and root and not Path(ca).is_absolute():
         ca = str(root / ca)
@@ -207,6 +215,7 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         provider_factory=provider,
         embedding_factory=None if managed else embeddings,
         prepared_pairs=prepared,
+        source_actions=actions,
         vector_metadata=metadata,
         verify_ssl_certs=verify_ssl_certs,
         pro_evidence=model == "GigaChat-2-Pro",

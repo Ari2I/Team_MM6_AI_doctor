@@ -1,0 +1,66 @@
+# Apply after docker-compose.yml. The updater receives only public reference inputs.
+x-clinical: &clinical
+  RAG_CLINICAL_DIR: /run/clinical/index
+  RAG_CLINICAL_REGISTRY: /run/clinical/registry.json
+  RAG_CLINICAL_IDS: ${RAG_CLINICAL_IDS:-25,169,295,306,309,313,359,655,708,891}
+  RAG_CLINICAL_HOURS: ${RAG_CLINICAL_HOURS:-24}
+  RAG_LITE_MODEL: ${RAG_LITE_MODEL:-GigaChat-2}
+  GIGACHAT_EMBEDDING_MODEL: ${GIGACHAT_EMBEDDING_MODEL:-}
+  GIGACHAT_EMBEDDING_REVISION: ${GIGACHAT_EMBEDDING_REVISION:-}
+  GIGACHAT_EMBEDDING_DIMENSION: ${GIGACHAT_EMBEDDING_DIMENSION:-}
+  GIGACHAT_CA_BUNDLE_FILE: /run/certs/gigachat-ca.pem
+x-clinical-index: &index
+  type: bind
+  source: ${RAG_CLINICAL_HOST_DIR:-./ai/.local/clinical-rag/managed}
+  target: /run/clinical/index
+  bind:
+    create_host_path: false
+x-clinical-registry: &registry
+  type: bind
+  source: ${RAG_REGISTRY_SOURCE:-./.local/official-inputs/grls/registry.json}
+  target: /run/clinical/registry.json
+  read_only: true
+  bind:
+    create_host_path: false
+x-clinical-ca: &ca
+  type: bind
+  source: ${RAG_CLINICAL_CA_SOURCE:-./.local/certs/russian_trusted_root_ca_pem.crt}
+  target: /run/certs/gigachat-ca.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  api:
+    build:
+      target: ai-network
+    environment:
+      <<: *clinical
+      AI_MODE: network
+      AI_BACKEND_REVISION: ${AI_BACKEND_REVISION:?Укажите SHA backend сборки}
+      AI_LIBRARY_REVISION: ${AI_LIBRARY_REVISION:?Укажите SHA AI-библиотеки}
+      AI_APPLICATION_TIMEOUT_SECONDS: ${AI_APPLICATION_TIMEOUT_SECONDS:-240}
+      GIGACHAT_MODEL: GigaChat-2-Pro
+    volumes:
+      - <<: *index
+        read_only: true
+      - *registry
+      - *ca
+  clinical-sync:
+    build:
+      context: .
+      target: ai-network
+    command: ["python", "-m", "llm_rag.clinical_rag.sync", "--watch"]
+    environment:
+      <<: *clinical
+      PYTHONPATH: /app/ai/src
+      GIGACHAT_CREDENTIALS: ${GIGACHAT_CREDENTIALS:-}
+      GIGACHAT_ACCESS_TOKEN: ${GIGACHAT_ACCESS_TOKEN:-}
+      GIGACHAT_SCOPE: ${GIGACHAT_SCOPE:-}
+      GIGACHAT_EMBEDDING_CREDENTIALS: ${GIGACHAT_EMBEDDING_CREDENTIALS:-}
+      GIGACHAT_EMBEDDING_ACCESS_TOKEN: ${GIGACHAT_EMBEDDING_ACCESS_TOKEN:-}
+      GIGACHAT_EMBEDDING_SCOPE: ${GIGACHAT_EMBEDDING_SCOPE:-}
+    volumes:
+      - *index
+      - *registry
+      - *ca

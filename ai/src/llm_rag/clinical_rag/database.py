@@ -14,7 +14,10 @@ def _read_block(row):
 
 
 class ClinicalIndex:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, readonly=False):
+        if readonly:
+            self._db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+            return
         self._db = sqlite3.connect(path)
         try:
             self._db.executescript("""

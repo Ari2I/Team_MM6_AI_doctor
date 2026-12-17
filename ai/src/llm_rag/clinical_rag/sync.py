@@ -3,9 +3,10 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
-from hashlib import sha256
+from hashlib import sha256, file_digest
 import json
 import os
+from math import isfinite
 from pathlib import Path
 import tempfile
 from time import sleep, time
@@ -53,17 +54,24 @@ def age_limit(cfg):
     return hours * 3600
 
 
+def file_checksum(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
 def current(root, cfg, *, allow_expired=False):
     state = json.loads((root / "current.json").read_bytes())
-    expired = not 0 <= time() - state["checked"] < age_limit(cfg)
-    if (expired and not allow_expired) or state["config"] != signature(cfg):
+    age = time() - state["checked"]
+    if not isfinite(age) or age < 0:
+        raise ValueError("Invalid snapshot timestamp")
+    if (age >= age_limit(cfg) and not allow_expired) or state["config"] != signature(cfg):
         raise ValueError("Clinical index refresh required")
     generation = state["generation"]
     if len(generation) != 32 or not all(c in "0123456789abcdef" for c in generation):
         raise ValueError("Invalid generation")
     folder = root / generation
     for name in ("index.sqlite", "links.json", "manifest.json"):
-        if sha256((folder / name).read_bytes()).hexdigest() != state["checksums"][name]:
+        if file_checksum(folder / name) != state["checksums"][name]:
             raise ValueError("Damaged snapshot")
     return folder, state
 
@@ -99,9 +107,11 @@ def build(root, folder, cfg, registry):
         embedding_tokens=dense.tokens,
         lite_calls=lite.calls,
         lite_skipped=lite.skipped,
+        lite_skip_reasons=lite.skip_reasons,
+        lite_tokens=lite.tokens,
+        lite_calls_without_usage=lite.unmetered,
         checksums={
-            name: sha256((folder / name).read_bytes()).hexdigest()
-            for name in ("index.sqlite", "links.json", "manifest.json")
+            name: file_checksum(folder / name) for name in ("index.sqlite", "links.json", "manifest.json")
         },
     )
 

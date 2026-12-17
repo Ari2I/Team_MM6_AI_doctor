@@ -13,7 +13,8 @@ from llm_rag.ml2.registry import RegistryIndex, RegistrySnapshot
 from llm_rag.ml2.evidence_selection import EvidenceContextLimit
 from .engines import LivePro, local_extract
 from .indexer import prepare
-from .pro import evaluate, packets_for
+from .diagnosis import coding_aliases, match_title
+from .pro import adaptive_packets, evaluate, packets_for
 from .retriever import retrieve
 
 
@@ -102,6 +103,7 @@ def choose(diagnosis, editions):
 
 
 MESSAGES = {
+    "DIAGNOSIS_MISMATCH": "Сверьте название диагноза, код МКБ и редакцию КР. Уточнения укажите в отдельных полях.",
     "ICD_MISSING": "Уточнить код МКБ-10.",
     "ICD_MISMATCH": "Сверить диагноз, код МКБ-10 и выбранную редакцию.",
     "EDITION_MISSING": "В локальном каталоге нет подходящей редакции КР.",
@@ -206,6 +208,10 @@ class Application:
         if edition.key not in self.ready:
             prepare(self.index, edition.path, self.embedder, expected_sha256=edition.digest)
             self.ready.add(edition.key)
+        if not match_title(diagnosis, edition):
+            aliases = tuple(coding_aliases(self.index.blocks(edition.key), edition))
+            if not match_title(diagnosis, edition, aliases):
+                return stop(row, "DIAGNOSIS_MISMATCH")
         embedder = self.embedder
         if self.vector_cfg is not None:
             from .vectors import public_encoder
@@ -254,21 +260,20 @@ class Application:
             for h in ordered
         ]
         try:
-            row["packets"] = len(packets_for(retrieval, edition.title, focused=True))
+            packets = (
+                adaptive_packets(retrieval, edition.title, self.max_packets)
+                if self.live
+                else packets_for(retrieval, edition.title, focused=True)
+            )
+            row["packets"] = len(packets)
         except EvidenceContextLimit:
             return stop(row, "REVIEW_LIMIT")
-        if self.live and row["packets"] > self.max_packets:
-            return stop(
-                row,
-                "REVIEW_LIMIT",
-                f"Нужно пакетов Pro: {row['packets']}. Лимит на позицию: {self.max_packets}. Запросов не было.",
-            )
         result = evaluate(
             retrieval,
             edition.title,
             self.live or local_extract,
             context=facts(diagnosis),
-            focused=True,
+            prepared=packets,
             max_packets=self.max_packets if self.live else row["packets"],
         )
         row["evidence"] = [dict(quote=c.quote, location=c.location) for c in result.citations]
