@@ -319,6 +319,37 @@ def test_managed_facade(managed):
     assert not calls and all("SOURCE_ERROR" in pair.reasons for pair in result.pairs)
 
 
+@pytest.mark.parametrize("name", ["Рецидивирующая мигрень", "Мигрень; бронхита нет"])
+def test_local_qualifiers_only_prepare_manual_review(managed, name):
+    from llm_rag.integration import analyze_request
+
+    request, options, calls, payloads = managed
+    request.diagnoses[0].name = name
+    # Exercise the prepared-pair cache for two purchases of the same INN.
+    request.purchases[2].name = request.purchases[0].name
+    result = analyze_request(request, options=options)
+    assert not calls and not payloads
+    assert result.request.diagnoses[0].name == name
+    assert len(result.pairs) == 3
+    assert all("NEEDS_REVIEW" in p.reasons and p.decision.proposed_category is None for p in result.pairs)
+    assert result.pairs[0].staff_actions == result.pairs[2].staff_actions
+    action = result.pairs[0].staff_actions[0]
+    assert "295_4" in action and "абз." in action and name not in action
+    assert "не найдено" in result.pairs[1].staff_actions[0]
+
+
+def test_standalone_manual_qualifiers_skip_models(sample):
+    app, card = sample
+    book = load_workbook(card)
+    book["Диагнозы"]["B2"] = "Мигрень; бронхита нет"
+    book.save(card)
+    app.live = lambda *_: pytest.fail("No model calls on unresolved qualifiers")
+    app.vector_cfg = {}
+    row = app.run(card)["rows"][0]
+    assert row["status"] == "NEEDS_REVIEW" and row["category"] is None
+    assert row["candidates"]
+
+
 @pytest.mark.parametrize("damage", ["missing", "expired", "corrupt", "missing_vectors"])
 def test_managed_snapshot_required_before_classification(managed, damage):
     from pathlib import Path

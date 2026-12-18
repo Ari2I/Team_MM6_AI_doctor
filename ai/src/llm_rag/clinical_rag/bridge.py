@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 import json
+import re
 from time import monotonic
 from types import SimpleNamespace
 from functools import lru_cache
@@ -14,6 +15,7 @@ from llm_rag.ml2.evidence_selection import EvidenceContextLimit
 from llm_rag.ml2.registry import RegistryIndex
 from .application import MESSAGES, catalog, choose
 from .diagnosis import coding_aliases, match_title
+from .diagnosis_context import parse_diagnosis
 from .database import ClinicalIndex
 from .dense import Dense
 from .indexer import PARSER_VERSION
@@ -41,6 +43,18 @@ def classify(prepared, base, complete, context):
             candidate_mnns=c.candidate_mnns,
         ),
     )
+
+
+def _review_action(result):
+    message = MESSAGES["NEEDS_REVIEW"]
+    if result.status == "NO_MENTION":
+        return f"{message} {MESSAGES['NO_MENTION']}"
+    direct = sorted(
+        (hit.block for hit in result.hits if hit.reason == "direct"),
+        key=lambda b: (not b.section.startswith("3."), b.ordinal),
+    )
+    locations = ", ".join(block.locator for block in direct[:3])
+    return f"{message} Упоминания МНН в КР {result.edition} для сверки: {locations}."
 
 
 def prepare(request, registry, deadline, links, aliases, root, cfg):
@@ -85,20 +99,29 @@ def prepare_snapshot(
             if error:
                 actions[key] = MESSAGES[error]
                 if error == "EDITION_MISSING" and d.recommendation_edition:
-                    number = d.recommendation_edition.partition("_")[0]
-                    alternatives = [a for a in editions.values() if a.key.partition("_")[0] == number]
-                    alternative, problem = choose(
-                        d.model_copy(update={"recommendation_edition": None}),
-                        {a.key: a for a in alternatives},
-                    )
-                    if not problem and match_title(
-                        d.model_copy(update={"recommendation_edition": None}),
-                        alternative,
-                        (*aliases, *local_names(alternative.key)),
-                    ):
-                        actions[key] += (
-                            f" Сверьте актуальную редакцию {alternative.key}. Автозамена отключена."
-                        )
+                    requested = re.fullmatch(r"([0-9]+)_[0-9]+", d.recommendation_edition)
+                    if requested:
+                        actions[key] += f" Запрошена редакция {requested[0]}."
+                        unpinned = d.model_copy(update={"recommendation_edition": None})
+                        confirmed, review = [], []
+                        for candidate in sorted(editions.values(), key=lambda edition: edition.key):
+                            if not re.fullmatch(rf"{requested[1]}_[0-9]+", candidate.key):
+                                continue
+                            alternative, problem = choose(unpinned, {candidate.key: candidate})
+                            if problem:
+                                continue
+                            if match_title(unpinned, alternative, aliases) or match_title(
+                                unpinned, alternative, local_names(alternative.key)
+                            ):
+                                confirmed.append(alternative.key)
+                            else:
+                                review.append(alternative.key)
+                        if confirmed:
+                            actions[key] += f" Название подтверждено для редакций {', '.join(confirmed)}."
+                        if review:
+                            actions[key] += f" Сверьте название вручную для редакций {', '.join(review)}."
+                        if confirmed or review:
+                            actions[key] += " Автозамена отключена."
                 issues[key] = (
                     "DIAGNOSIS_MISMATCH"
                     if error == "ICD_MISMATCH"
@@ -108,17 +131,25 @@ def prepare_snapshot(
                 )
                 continue
             title = match_title(d, e, aliases) or match_title(d, e, local_names(e.key))
-            if not title:
-                actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
-                issues[key] = "DIAGNOSIS_MISMATCH"
-                continue
-            titles.add(title)
+            manual = not title
+            if manual:
+                parsed = parse_diagnosis(d, e, (*aliases, *local_names(e.key)))
+                if not parsed:
+                    actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
+                    issues[key] = "DIAGNOSIS_MISMATCH"
+                    continue
+                title = parsed.title
+            else:
+                titles.add(title)
             inn = index.resolve(p.name, p.dosage or "").mnn
             if not inn or "+" in inn or "/" in inn:
                 continue
             identity = e.key, inn, d.name, d.icd10, d.recommendation_edition
             if identity in cache:
                 prepared[key] = cache[identity]
+                if manual:
+                    issues[key] = "NEEDS_REVIEW"
+                    actions[key] = _review_action(prepared[key][0])
                 continue
             try:
                 result = retrieve(
@@ -159,6 +190,9 @@ def prepare_snapshot(
                             retrieved_at=state["retrieved_at"],
                         )
                 cache[identity] = prepared[key] = (result, title, packets)
+                if manual:
+                    issues[key] = "NEEDS_REVIEW"
+                    actions[key] = _review_action(result)
             except EvidenceContextLimit:
                 issues[key] = "CONTEXT_LIMIT"
             except (ValueError, KeyError, TypeError):

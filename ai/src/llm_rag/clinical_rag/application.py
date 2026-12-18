@@ -14,6 +14,7 @@ from llm_rag.ml2.evidence_selection import EvidenceContextLimit
 from .engines import LivePro, local_extract
 from .indexer import prepare
 from .diagnosis import coding_aliases, match_title
+from .diagnosis_context import parse_diagnosis
 from .pro import adaptive_packets, evaluate, packets_for
 from .retriever import retrieve
 
@@ -103,6 +104,7 @@ def choose(diagnosis, editions):
 
 
 MESSAGES = {
+    "NEEDS_REVIEW": "Сверьте уточнения и отрицания в диагнозе с условиями применения в КР.",
     "DIAGNOSIS_MISMATCH": "Сверьте название диагноза, код МКБ и редакцию КР. Уточнения укажите в отдельных полях.",
     "ICD_MISSING": "Уточнить код МКБ-10.",
     "ICD_MISMATCH": "Сверить диагноз, код МКБ-10 и выбранную редакцию.",
@@ -208,12 +210,17 @@ class Application:
         if edition.key not in self.ready:
             prepare(self.index, edition.path, self.embedder, expected_sha256=edition.digest)
             self.ready.add(edition.key)
+        manual = False
         if not match_title(diagnosis, edition):
             aliases = tuple(coding_aliases(self.index.blocks(edition.key), edition))
             if not match_title(diagnosis, edition, aliases):
-                return stop(row, "DIAGNOSIS_MISMATCH")
+                if not parse_diagnosis(diagnosis, edition, aliases):
+                    return stop(row, "DIAGNOSIS_MISMATCH")
+                manual = True
         embedder = self.embedder
-        if self.vector_cfg is not None:
+        if manual:
+            retrieval = retrieve(self.index, edition.key, resolved.mnn, extra=0)
+        elif self.vector_cfg is not None:
             from .vectors import public_encoder
             from .groups import mentions
             from llm_rag.embeddings import EmbeddingError
@@ -259,6 +266,8 @@ class Application:
             )
             for h in ordered
         ]
+        if manual:
+            return stop(row, "NEEDS_REVIEW")
         try:
             packets = (
                 adaptive_packets(retrieval, edition.title, self.max_packets)
