@@ -12,6 +12,7 @@ from .lsa import LocalLSA
 from .groups import find_groups, mentions
 from .indexer import PARSER_VERSION, vector_key
 from .models import Block, GroupLink
+from .structure import structural_context
 
 _CAUTION = re.compile(
     r"\b(?:не\s+(?:рекоменд|назнач|следует|примен|показан)|противопоказ|избег|кроме|"
@@ -22,10 +23,15 @@ _CAUTION = re.compile(
 
 _CONDITION = re.compile(
     r"\b(?:если|при условии|при наличии|при отсутствии|в случае|во время беременности|"
-    r"детям|взрослым|младше|старше|до достижения|в возрасте|при непереносимости)\b"
+    r"детям|детей|дети|ребенк[ау]|ребёнк[ау]|взросл(?:ые|ых|ым)|младше|старше|"
+    r"до достижения|в возрасте|при непереносимости|беременным|при беременности)\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:лет|год[а]?|месяц(?:а|ев)?)\b",
     re.I,
 )
+
+
+def _protected(block: Block) -> bool:
+    return any(_CAUTION.search(text) or _CONDITION.search(text) for text in (block.text, block.context))
 
 
 @dataclass(frozen=True)
@@ -34,18 +40,20 @@ class Hit:
     reason: str
     caution: bool
     related: tuple[Block, ...]
+    weak_group: bool = False
 
     @property
     def optional_semantic(self) -> bool:
         """Only an independent semantic supplement can yield space to evidence."""
+        return self.reason == "semantic" and self.optional_supplement
+
+    @property
+    def optional_supplement(self) -> bool:
+        """A search hint without explicit membership can yield space like a dense hit."""
         return (
-            self.reason == "semantic"
+            (self.reason == "semantic" or (self.reason == "group" and self.weak_group))
             and not self.caution
-            and not any(
-                _CAUTION.search(text) or _CONDITION.search(text)
-                for b in (self.block, *self.related)
-                for text in (b.text, b.context)
-            )
+            and not any(_protected(b) for b in (self.block, *self.related))
         )
 
 
@@ -151,6 +159,7 @@ def retrieve(
         if dense is not None:
             semantic.add(i)
 
+    structures = structural_context(blocks)
     hits = []
     for i in sorted(selected):
         b = by_id[i]
@@ -165,12 +174,30 @@ def retrieve(
             if i in semantic
             else "context"
         )
-        related = {p for link in matched.get(i, ()) for p in link.proof}
-        if i not in semantic or b.table_id:
+        matches = matched.get(i, ())
+        weak = reason == "group" and all(link.kind in {"lite", "context"} for link in matches)
+        # A literal INN does not depend on inferred group membership. The
+        # primary mentions behind those hints are mandatory in their own right.
+        related = {p for link in matches if reason != "direct" or link.kind == "explicit" for p in link.proof}
+        if i in structures:
+            related.update(structures[i])
+            # An unlabelled condition just outside the structure may still
+            # qualify it. Do not lose that neighbour when replacing the window.
+            for edge in (structures[i][0], structures[i][-1]):
+                related.update(
+                    p for p in _neighbours(by_id[edge], by_id) if p not in structures and _protected(by_id[p])
+                )
+        elif i not in semantic or b.table_id:
             related.update(_neighbours(b, by_id))
+        # An adjacent comment or a group proof may itself depend on a thesis.
+        for ordinal in tuple(related):
+            related.update(structures.get(ordinal, ()))
         related.discard(i)
-        caution = bool(_CAUTION.search(b.text + " " + b.context))
-        hits.append(Hit(b, reason, caution, tuple(by_id[p] for p in sorted(related))))
+        context = tuple(by_id[p] for p in sorted(related))
+        # Priority belongs to the whole bundle. A restriction in the parent
+        # clause or proof is as important as one in the matching paragraph.
+        caution = any(_CAUTION.search(part.text + " " + part.context) for part in (b, *context))
+        hits.append(Hit(b, reason, caution, context, weak))
     hits.sort(
         key=lambda hit: (
             not hit.caution,

@@ -42,15 +42,15 @@ def packets_for(result: Retrieval, title: str, *, focused=False):
         key = sha256(f"{source_id}:{block.ordinal}".encode()).hexdigest()[:24]
         return EvidenceFragment(key, source_id, title, result.edition, url, block.locator, block.text)
 
-    # Keep neighbouring rows together within each priority, so identical
-    # context blocks are only sent once in a packet.
+    # Pack supersets first within each priority. The packer can then reuse
+    # their proofs and comments instead of emitting them in separate packets.
     bundles = []
-    for hit in sorted(result.hits, key=lambda h: (not h.caution, h.block.ordinal)):
+    for hit in sorted(result.hits, key=lambda h: (not h.caution, -len(h.related), h.block.ordinal)):
         # Skip unflagged lexical context in focused mode. Each selected anchor
         # still carries its own complete local context.
         if focused and hit.reason == "context" and not hit.caution:
             continue
-        members = tuple(fragment(b) for b in (hit.block, *hit.related))
+        members = tuple(fragment(b) for b in sorted((hit.block, *hit.related), key=lambda b: b.ordinal))
         bundles.append(EvidenceBundle(members, 0 if hit.caution else 1))
     packets = pack_evidence(
         bundles,
@@ -80,14 +80,14 @@ def adaptive_packets(result: Retrieval, title: str, max_packets: int = 4):
     """
     if result.status != "CANDIDATES":
         return ()
-    mandatory = tuple(h for h in result.hits if not h.optional_semantic)
+    mandatory = tuple(h for h in result.hits if not h.optional_supplement)
     packets = packets_for(replace(result, hits=mandatory), title, focused=True)
     if not packets or len(packets) > max_packets:
         raise EvidenceContextLimit("MANDATORY_EVIDENCE_EXCEEDS_BUDGET")
 
     selected = mandatory
     for hit in result.hits:
-        if not hit.optional_semantic:
+        if not hit.optional_supplement:
             continue
         trial = (*selected, hit)
         try:

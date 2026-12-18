@@ -116,3 +116,17 @@ def test_oversize_bundle_is_not_covered_by_scattered_fragments():
     linked = Hit(proof[0], "group", False, proof[1:])
     with pytest.raises(EvidenceContextLimit, match="EVIDENCE_BUNDLE_EXCEEDS_CONTEXT"):
         adaptive_packets(replace(result, hits=(*result.hits, linked)), TITLE)
+
+
+def test_weak_group_can_yield_space_but_its_restriction_cannot():
+    result = direct(12)
+    hint = Hit(block(14, "Группа средств"), "group", False, (result.hits[0].block,), weak_group=True)
+    (packet,) = adaptive_packets(replace(result, hits=(*result.hits, hint)), TITLE, max_packets=1)
+    assert locations(packet) == {f"пункт {i}" for i in range(1, 13)}
+    for mandatory in (
+        replace(hint, weak_group=False),
+        replace(hint, related=(*hint.related, block(15, "У взрослых"))),
+        replace(hint, block=block(14, "Не рекомендуется группа средств")),
+    ):
+        with pytest.raises(EvidenceContextLimit):
+            adaptive_packets(replace(result, hits=(*result.hits, mandatory)), TITLE, max_packets=1)
