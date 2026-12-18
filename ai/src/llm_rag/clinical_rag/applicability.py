@@ -6,6 +6,7 @@ import re
 from .age_conditions import assess_age
 from .clinical_conditions import assess_conditions
 from .retriever import Retrieval
+from .table_evidence import age_label
 from .structure import _ITEM, heading_context, same_branch, structural_context
 
 _LABELS = {
@@ -178,8 +179,21 @@ def local_claims(claims, packet, result, facts):
             yield claim
             continue
         checks = list(claim.conditions)
+        age_headers = set()
+        if claim.grounding_reason == "TABLE":
+            # "Возраст" names a column. Only skip it when the proven row
+            # contains its own age value, checked below with the original text.
+            locations = {c.location for c in claim.citations[:len(claim.proof_refs)]}
+            for cell in blocks.values():
+                if cell.locator in locations and cell.table_id and assess_age(cell.text, facts) is not None:
+                    age_headers.update(
+                        i for i in cell.context_ordinals
+                        if i in blocks and blocks[i].column == cell.column and age_label(blocks[i])
+                    )
         for citation in claim.citations:
             for ordinal, name, state in linked.get((citation.version, citation.location), ()):
+                if ordinal in age_headers and name == "age":
+                    continue
                 source = blocks[ordinal]
                 section = name.startswith("section.")
                 name = name.removeprefix("section.")

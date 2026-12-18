@@ -22,6 +22,8 @@ from llm_rag.ml2.pro_evidence import merge_claims, parse_claims, pro_prompt
 
 from .applicability import local_claims, rank_for_patient
 from .compaction import compact_hits
+from .compound import PacketEvidence
+from .engines import local_extract
 from .groups import mentions
 from .retriever import Retrieval
 
@@ -189,7 +191,7 @@ def select_packets(result: Retrieval, title: str, facts: dict, max_packets: int 
 
 def _check_membership(claim, result):
     """A model hint or an ATC prefix alone cannot prove membership in the selected edition."""
-    if not claim.grounded or not claim.category:
+    if claim.proof_refs or not claim.grounded or not claim.category:
         return claim
     quote = claim.citations[0].quote
     if mentions(quote, result.inn):
@@ -244,16 +246,23 @@ def evaluate(
     if local_diagnosis:
         local["diagnosis"] = local_diagnosis
     claims = []
+    build_fragment = _fragment_builder(result, title)
     for packet in packets:
         scoped = replace(request, fragments=packet)
+        try:
+            proof = PacketEvidence(scoped, result, build_fragment)
+        except (InvalidModelResponse, EvidenceContextLimit):
+            return stop(ClassificationStatus.SOURCE_ERROR, "Нельзя подтвердить адреса фрагментов в снимке.")
         system, payload = pro_prompt(scoped)
         try:
             response = complete(system, payload)
         except Exception:
             return stop(ClassificationStatus.PROVIDER_ERROR, "Не все пакеты удалось проверить.")
         try:
+            if complete is local_extract:
+                response["claims"].extend(proof.local_candidates(response["claims"]))
             parsed = parse_claims(scoped, response, clinical=True)
-            checked = (_check_membership(claim, result) for claim in parsed)
+            checked = (_check_membership(proof.resolve(claim), result) for claim in parsed)
             claims.extend(local_claims(checked, packet, result, local))
         except InvalidModelResponse:
             return stop(ClassificationStatus.INVALID_RESPONSE, "Ответ не прошёл проверку цитат и схемы.")
@@ -262,7 +271,14 @@ def evaluate(
         # The integration bridge uses a closed external schema. The standalone
         # report also records why the role passed or failed, independently of facts.
         grounds = tuple(
-            dict(ground, grounding_reason=claim.grounding_reason)
+            dict(
+                ground,
+                grounding_reason=claim.grounding_reason,
+                proof=[
+                    dict(ref=ref, fragment_id=c.fragment_id, version=c.version, location=c.location, quote=c.quote)
+                    for ref, c in zip(claim.proof_refs, claim.citations)
+                ],
+            )
             for ground, claim in zip(merged.grounds, claims, strict=True)
         )
         return replace(merged, grounds=grounds)

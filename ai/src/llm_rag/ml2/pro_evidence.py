@@ -54,7 +54,7 @@ SCHEMA = {
     }}},
 }
 _VALIDATOR = Draft202012Validator(SCHEMA)
-POLICY_VERSION = "ml2-pro-pilot.2"
+POLICY_VERSION = "ml2-pro-pilot.3"
 _NO_EFFECT = r"эффективност\w*.{0,30}не (?:доказан|подтвержден|установлен)|нет доказательств эффективности"
 _NOT_ACTION = r"изучал[а-я]*|наблюдал[а-я]*|оценивал[а-я]*|участвовал[а-я]*|\bв исследовании\b|\bмониторинг\b"
 _HAS_ACTION = r"рекоменду|рекомендован|показан|назнача|применя|использу|перв.{0,12}лини"
@@ -110,6 +110,7 @@ class Claim:
     citations: tuple
     conditions: tuple
     grounding_reason: str = ""
+    proof_refs: tuple[str, ...] = ()
 
 
 def _anchor(request, citation, role, action, *, clinical=False):
@@ -141,7 +142,9 @@ def _anchor(request, citation, role, action, *, clinical=False):
         )) and not re.search(inn + r"[а-я]{0,3}\s+(?:изучал|исследовал|упомина)", quote, re.I):
             return (citation,), "DIRECT"
         return (), "UNLINKED_CLAUSE"
-    linked = _group_support(request, citation, rule)
+    # For clinical treatment the packet verifier requires explicit citable
+    # membership. In particular, do not attach an inferred ATC path here.
+    linked = () if clinical and role == Assessment.CORE_TREATMENT else _group_support(request, citation, rule)
     if linked:
         return (citation, *linked), "GROUP"
     if not re.search(r"(?<!\w)" + inn + r"[а-я]{0,3}(?!\w)", quote, re.I):
@@ -225,7 +228,7 @@ def merge_claims(request, claims, failures):
             c for c in eligible
             if (anchor.source_id, anchor.version, anchor.url)
             == (c.citations[0].source_id, c.citations[0].version, c.citations[0].url)
-            and restriction.target_ref == c.ref
+            and (restriction.target_ref == c.ref or restriction.target_ref in c.proof_refs)
             and purpose_key(restriction.purpose) == purpose_key(c.purpose)
         ]
         explicitly_scoped = re.search(r"кроме|исключен|исключени", anchor.quote, re.I) and (
@@ -233,7 +236,11 @@ def merge_claims(request, claims, failures):
         )
         if restriction.grounded and matches and explicitly_scoped and _applicability(restriction) == "MET":
             blocked.update(c.ref for c in matches)
-        elif not restriction.target_ref or matches:
+        elif not restriction.target_ref or matches or any(
+            restriction.target_ref in c.proof_refs for c in eligible
+        ):
+            # A restriction on a secondary sentence may have no purpose of
+            # its own. Never ignore it just because the main claim has one.
             uncertain = True
     active = [c for c in eligible if c.ref not in blocked]
     applicable = [c for c in active if _applicability(c) == "MET"]

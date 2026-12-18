@@ -90,6 +90,18 @@ def mentions(text: str, inn: str) -> bool:
     )
 
 
+def group_pattern(term: str) -> str:
+    words = []
+    for word in term.split():
+        if word.endswith(("ые", "ие")):
+            words.append(re.escape(word[:-1]) + r"[ех]")
+        elif len(word) >= 5 and word.endswith(("ы", "и")):
+            words.append(re.escape(word[:-1]) + rf"(?:{word[-1]}|ов|ей)")
+        else:
+            words.append(re.escape(word))
+    return " ".join(words)
+
+
 def _terms(text: str) -> tuple[str, ...]:
     text = text.strip(' .,:;«»"')
     match = _TERM.fullmatch(text)
@@ -117,9 +129,12 @@ def _membership_candidates(text: str, name_pattern: str) -> Iterator[tuple[str, 
         yield _terms(term)
 
 
-def _definition(text: str) -> tuple[str, str] | None:
-    match = _DEFINITION.match(text)
-    if not match:
+def _definition(text: str, *, exact: bool = False) -> tuple[str, str] | None:
+    text = text.rstrip(".")
+    match = _DEFINITION.fullmatch(text) if exact else _DEFINITION.match(text)
+    if not match and not (_MEMBERSHIP.search(text) or _MEMBERS.match(text)):
+        match = _TERM.fullmatch(text)
+    if not match or not match["abbr"]:
         return None
     full, abbr = match.group("full", "abbr")
     if _ATC.search(full) or _LIMITATION.search(full) or " " not in full:

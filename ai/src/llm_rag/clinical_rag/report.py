@@ -5,7 +5,25 @@ from html import escape
 from pathlib import Path
 
 
+_PROOF_LABELS = {
+    "COMMENT": "Рекомендация и связанный комментарий",
+    "GROUP": "Назначение группы и подтверждение состава",
+    "TABLE": "Рекомендация в строке таблицы",
+}
+
+
+_APPLICABILITY = {
+    "MET": "распознанные условия выполнены",
+    "UNKNOWN": "не хватает данных",
+    "NOT_MET": "условия не выполнены",
+    "CONFLICT": "условия противоречат друг другу",
+}
+
+
 _REVIEW = {
+    "REFERENCE_ROW": "Строка таблицы доступна для сверки. Роль в лечении по ней не подтверждена.",
+    "INCOMPLETE_TABLE": "Проверить строку и заголовки таблицы. Однозначная рекомендация не подтверждена.",
+    "AMBIGUOUS_EVIDENCE": "Найдено несколько вариантов связи цитат. Сверить применимые условия.",
     "ROLE_MISMATCH": "Категория, действие и роль в ответе модели не согласованы.",
     "INVALID_PURPOSE": "Сверить цель назначения с дословной формулировкой в КР.",
     "NO_ACTION": "В цитате не распознано назначение. Сверить контекст рекомендации.",
@@ -43,9 +61,26 @@ def card(row):
     )
     links = ", ".join(dict.fromkeys(g["term"] for g in row["groups"]))
     groups = f'<p class="note">Группы для поиска · {e(links)}</p>' if links else ""
-    evidence = "".join(excerpt(r) for r in row["evidence"])
-    if evidence:
-        evidence = "<h3>Цитаты из разбора</h3>" + evidence
+    reported = {(r["location"], r["quote"]) for r in row["evidence"]}
+    grouped = set()
+    chains = []
+    for g in row.get("grounds") or ():
+        if not g.get("proof"):
+            continue
+        addresses = {(p["location"], p["quote"]) for p in g["proof"]}
+        if not addresses <= reported:
+            continue
+        label = _PROOF_LABELS[g["grounding_reason"]]
+        grouped.update(addresses)
+        parts = "".join(excerpt(p) for p in g["proof"])
+        status = (_APPLICABILITY.get(g["applicability"], g["applicability"])
+                  if g["conditions"] else "дополнительных условий не выявлено")
+        chains.append(
+            f'<section><b>{e(label)}</b> · {e(status)}{parts}</section>'
+        )
+    evidence = "".join(excerpt(r) for r in row["evidence"] if (r["location"], r["quote"]) not in grouped)
+    if evidence or chains:
+        evidence = "<h3>Цитаты из разбора</h3>" + "".join(dict.fromkeys(chains)) + evidence
     guide = ""
     if not letter and row.get("grounds"):
         issues = []

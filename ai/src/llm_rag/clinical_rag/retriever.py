@@ -9,10 +9,11 @@ from llm_rag.vector_index import VectorIndex
 
 from .database import ClinicalIndex
 from .lsa import LocalLSA
-from .groups import find_groups, mentions
+from .groups import find_groups, group_pattern, mentions
 from .indexer import PARSER_VERSION, vector_key
 from .models import Block, GroupLink
 from .structure import heading_context, same_branch, structural_context
+from .table_evidence import reference_row, table_proof
 
 _CAUTION = re.compile(
     r"\b(?:не\s+(?:рекоменд|назнач|следует|примен|показан)|противопоказ|избег|кроме|"
@@ -86,6 +87,7 @@ class Retrieval:
     deferred: tuple[int, ...] = ()
     review_only: bool = False
     headings: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    table_proofs: tuple[tuple[int, tuple[int, ...]], ...] = ()
 
 
 def _neighbours(block, by_id, headings):
@@ -162,7 +164,10 @@ def retrieve(
 
     # Retain ALL literal mentions, restrictions and group anchors outside the top-k budget.
     anchors = {i for link in groups for i in link.proof}
-    patterns = [(re.compile(r"(?<!\w)" + re.escape(link.term) + r"(?!\w)", re.I), link) for link in groups]
+    patterns = []
+    for link in groups:
+        pattern = group_pattern(link.term.casefold()) if link.kind == "explicit" else re.escape(link.term)
+        patterns.append((re.compile(r"(?<![\w-])" + pattern + r"(?![\w-])", re.I), link))
     matched = {}
     for block in blocks:
         links = [g for pattern, g in patterns if pattern.search(block.text) or pattern.search(block.context)]
@@ -181,6 +186,27 @@ def retrieve(
 
     structures = structural_context(blocks)
     headings = heading_context(blocks)
+    tables = defaultdict(dict)
+    for block in blocks:
+        if block.table_id:
+            tables[block.table_id][block.ordinal] = block
+            tables[block.table_id].update((p, by_id[p]) for p in block.context_ordinals)
+    table_bundles = {}
+    table_proofs = {}
+    for i in sorted(direct):
+        block = by_id[i]
+        if not block.table_id:
+            continue
+        table = tables[block.table_id]
+        if proof := table_proof(inn, block, table):
+            for ordinal in proof:
+                member = by_id[ordinal]
+                if member.row == block.row and member.table_id == block.table_id:
+                    table_bundles[ordinal] = proof
+                    if table_proof(inn, member, tables[block.table_id]) == proof:
+                        table_proofs[ordinal] = proof
+        elif context := reference_row(inn, block, table):
+            table_bundles[i] = context
     hits = []
     for i in sorted(selected):
         b = by_id[i]
@@ -200,6 +226,7 @@ def retrieve(
         # A literal INN does not depend on inferred group membership. The
         # primary mentions behind those hints are mandatory in their own right.
         related = {p for link in matches if reason != "direct" or link.kind == "explicit" for p in link.proof}
+        related.update(table_bundles.get(i, ()))
         if i in structures:
             related.update(structures[i])
             # An unlabelled condition just outside the structure may still
@@ -233,4 +260,5 @@ def retrieve(
     return Retrieval(
         edition, fingerprint, inn, "CANDIDATES", len(direct), groups, tuple(hits),
         headings=tuple((ordinal, parents) for ordinal, parents in headings.items() if ordinal in retained),
+        table_proofs=tuple(sorted(table_proofs.items())),
     )
