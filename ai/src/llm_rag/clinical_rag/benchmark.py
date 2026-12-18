@@ -17,13 +17,37 @@ def _norm(text):
     return "".join(text.casefold().split()).replace("ё", "е")
 
 
-def covered(excerpt, packets):
-    """Match complete official paragraphs, even when a quote spans several of them."""
-    paragraphs = [_norm(p["text"]) for p in excerpt["official"]["paragraphs"]]
-    if not paragraphs or not all(paragraphs):
+def _reference_paragraphs(excerpt):
+    paragraphs = tuple(
+        (_norm(p["text"]), _norm(p.get("locator") or "")) for p in excerpt["official"]["paragraphs"]
+    )
+    if not paragraphs or not all(text for text, _ in paragraphs):
         raise ValueError("Missing official reference paragraph")
+    return paragraphs
+
+
+def covered(excerpt, packets):
+    """Match complete official paragraphs across all packets."""
+    paragraphs = _reference_paragraphs(excerpt)
     texts = [_norm(f.text) for packet in packets for f in packet if f.version == excerpt["edition"]]
-    return all(any(part in text for text in texts) for part in paragraphs)
+    return all(any(part in text for text in texts) for part, _ in paragraphs)
+
+
+def covered_in_one_packet(excerpt, packets):
+    """Match all official paragraphs and available locators in a single packet."""
+    paragraphs = _reference_paragraphs(excerpt)
+    for packet in packets:
+        fragments = [
+            (_norm(f.text), _norm(getattr(f, "location", "") or ""))
+            for f in packet
+            if f.version == excerpt["edition"]
+        ]
+        if all(
+            any(part in text and (not locator or locator == location) for text, location in fragments)
+            for part, locator in paragraphs
+        ):
+            return True
+    return False
 
 
 def replay(cards, gold, root, cfg, registry, *, archived=False, compare=False):
@@ -54,11 +78,14 @@ def _measure(cards, gold, root, cfg, registry, snapshot, *, with_vectors=True, w
         packets=0,
         with_expected_category=0,
         ready_with_expected_category=0,
+        ready_with_manual_review=0,
         excerpts=0,
         available=0,
         delivered=0,
+        intact_delivered=0,
         positive_available=0,
         positive_delivered=0,
+        positive_intact_delivered=0,
     )
     seen = set()
     for request in cards:
@@ -82,17 +109,21 @@ def _measure(cards, gold, root, cfg, registry, snapshot, *, with_vectors=True, w
             seen.add(key)
             row = reference[key]
             counts["pairs"] += 1
+            issue = issues.get(pair)
             packets = ()
             if pair in prepared:
                 result, _, packets = prepared[pair]
                 status = "READY" if packets else result.status
             else:
-                status = issues.get(pair, "INN_UNRESOLVED")
+                status = issue or "INN_UNRESOLVED"
+            if issue == "NEEDS_REVIEW":
+                status = issue
             counts["packets"] += len(packets)
+            counts["ready_with_manual_review"] += bool(packets) and status == "NEEDS_REVIEW"
             outcomes[status] += 1
             if row["expected_category"]:
                 counts["with_expected_category"] += 1
-                counts["ready_with_expected_category"] += bool(packets)
+                counts["ready_with_expected_category"] += bool(packets) and status == "READY"
             for excerpt in row["excerpts"]:
                 counts["excerpts"] += 1
                 if excerpt["edition"] != excerpt["official"]["edition"]:
@@ -101,10 +132,13 @@ def _measure(cards, gold, root, cfg, registry, snapshot, *, with_vectors=True, w
                     continue
                 counts["available"] += 1
                 found = covered(excerpt, packets)
+                intact = found and covered_in_one_packet(excerpt, packets)
                 counts["delivered"] += found
+                counts["intact_delivered"] += intact
                 if excerpt["id"] in row["supporting_ids"]:
                     counts["positive_available"] += 1
                     counts["positive_delivered"] += found
+                    counts["positive_intact_delivered"] += intact
     if not seen or seen != set(reference):
         raise ValueError("The reference set must match the input pairs")
     return dict(

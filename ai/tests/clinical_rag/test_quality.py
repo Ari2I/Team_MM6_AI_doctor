@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from llm_rag.clinical_rag.benchmark import covered
+from llm_rag.clinical_rag import benchmark
 from llm_rag.clinical_rag.diagnosis import coding_aliases
 from llm_rag.clinical_rag.database import ClinicalIndex
 from llm_rag.clinical_rag.dense import Dense
@@ -31,12 +31,77 @@ def test_coding_is_scoped_to_official_section_and_code():
 
 
 def test_benchmark_checks_all_paragraphs_and_edition():
-    excerpt = {"edition": "1_1", "official": {"paragraphs": [{"text": "Условие"}, {"text": "Рекомендация"}]}}
-    a = SimpleNamespace(version="1_1", text="Условие")
-    b = SimpleNamespace(version="1_2", text="Рекомендация")
-    assert not covered(excerpt, [[a, b]])
+    excerpt = {
+        "edition": "1_1",
+        "official": {
+            "paragraphs": [
+                {"text": "Условие", "locator": "3.1"},
+                {"text": "Рекомендация", "locator": "3.2"},
+            ]
+        },
+    }
+    a = SimpleNamespace(version="1_1", text="Условие", location="3.1")
+    b = SimpleNamespace(version="1_2", text="Рекомендация", location="3.2")
+    assert not benchmark.covered(excerpt, [[a, b]])
+    assert not benchmark.covered_in_one_packet(excerpt, [[a, b]])
     b.version = "1_1"
-    assert covered(excerpt, [[a], [b]])
+    assert benchmark.covered(excerpt, [[a], [b]])
+    assert not benchmark.covered_in_one_packet(excerpt, [[a], [b]])
+    assert benchmark.covered_in_one_packet(excerpt, [[a, b]])
+    b.location = "3.3"
+    assert benchmark.covered(excerpt, [[a, b]])
+    assert not benchmark.covered_in_one_packet(excerpt, [[a, b]])
+
+
+def test_benchmark_counts_delivered_evidence_for_pair_needing_review(monkeypatch):
+    pair = ("item", "diagnosis")
+    request = SimpleNamespace(
+        request_id="request",
+        links=[
+            SimpleNamespace(item_id=pair[0], diagnosis_id=pair[1]),
+        ],
+    )
+    excerpt = {
+        "id": "excerpt",
+        "edition": "1_1",
+        "official": {"edition": "1_1", "paragraphs": [{"text": "Условие", "locator": "3.1"}]},
+    }
+    gold = {
+        "links": [
+            {
+                "request_id": "request",
+                "item_id": pair[0],
+                "diagnosis_id": pair[1],
+                "expected_category": "А",
+                "excerpts": [excerpt],
+                "supporting_ids": ["excerpt"],
+            }
+        ]
+    }
+    fragment = SimpleNamespace(version="1_1", text="Условие", location="3.1")
+    prepared = {pair: (SimpleNamespace(status="CANDIDATES"), "", [[fragment], [fragment]])}
+    monkeypatch.setattr(
+        benchmark,
+        "prepare_snapshot",
+        lambda *args, **kwargs: (
+            None,
+            {pair: "NEEDS_REVIEW"},
+            None,
+            prepared,
+            None,
+            None,
+        ),
+    )
+    snapshot = (None, {"counts": {"1_1": 1}, "generation": "test", "checked": benchmark.time()})
+
+    metrics = benchmark._measure([request], gold, None, {}, None, snapshot)
+
+    assert metrics["outcomes"] == {"NEEDS_REVIEW": 1}
+    assert metrics["packets"] == 2
+    assert metrics["ready_with_manual_review"] == 1
+    assert metrics["ready_with_expected_category"] == 0
+    assert metrics["delivered"] == metrics["intact_delivered"] == 1
+    assert metrics["positive_delivered"] == metrics["positive_intact_delivered"] == 1
 
 
 @pytest.mark.parametrize("reason", ["length", "blacklist", "unknown"])
