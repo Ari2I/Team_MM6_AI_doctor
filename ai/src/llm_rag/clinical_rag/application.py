@@ -213,7 +213,9 @@ class Application:
         if issue:
             return stop(row, issue)
         if edition.key not in self.ready:
-            prepare(self.index, edition.path, self.embedder, expected_sha256=edition.digest)
+            prepared = prepare(self.index, edition.path, self.embedder, expected_sha256=edition.digest)
+            if not prepared["eligible"]:
+                return stop(row, "SOURCE_ERROR")
             self.ready.add(edition.key)
         manual = False
         if not match_title(diagnosis, edition):
@@ -295,7 +297,8 @@ class Application:
                 status=str(result.status), category=result.proposed_category, reason=result.review_reason
             )
             return row
-        return stop(row, str(result.status), MESSAGES.get(result.status) or result.review_reason)
+        reason = result.review_reason if result.status == "NEEDS_REVIEW" else MESSAGES.get(result.status)
+        return stop(row, str(result.status), reason or result.review_reason)
 
     def run(self, path):
         request = read_integration_card(path)

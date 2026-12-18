@@ -89,7 +89,11 @@ def build(root, folder, cfg, registry):
         for key, e in editions.items():
             if not e.active:
                 raise ValueError("Inactive edition")
-            prepare(db, e.path, expected_sha256=e.digest)
+            prepared = prepare(db, e.path, expected_sha256=e.digest)
+            if not prepared["eligible"]:
+                edges[key] = {}
+                counts[key] = [0, 0]
+                continue
             blocks = db.blocks(key)
             dense.warm(blocks)
             dense.materialize(blocks)

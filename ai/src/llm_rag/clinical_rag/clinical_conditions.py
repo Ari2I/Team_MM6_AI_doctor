@@ -186,6 +186,26 @@ def _relations(requirements: Iterable[tuple[str, str]], evidence: Iterable[tuple
     return "unknown"
 
 
+_STAGE_VALUE = r"(?P<value>iv|iii|ii|i|[1-4])"
+_STAGE = re.compile(
+    rf"\bстади\w*\s*[:=]?\s*{_STAGE_VALUE}\b"
+    rf"|\b(?P<before>iv|iii|ii|i|[1-4])(?:-?[яй])?\s+стади\w*\b"
+)
+_STAGE_RANGE = re.compile(
+    r"\bстади\w*\s*[:=]?\s*(?:iv|iii|ii|i|[1-4])\s*(?:[-–—/]|(?:,|и\b|или\b)\s*(?:iv|iii|ii|i|[1-4])\b)"
+    r"|(?:[-–—/]|\b(?:iv|iii|ii|i|[1-4])\s*(?:,|и\b|или\b))\s*(?:iv|iii|ii|i|[1-4])(?:-?[яй])?\s+стади\w*\b"
+)
+_STAGE_ALIASES = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
+
+
+def _stages(text: str) -> set[str]:
+    return {
+        _STAGE_ALIASES.get(value, value)
+        for match in _STAGE.finditer(text)
+        if (value := match["value"] or match["before"])
+    }
+
+
 def assess_conditions(text: str, facts: dict[str, str]) -> tuple[tuple[str, str], ...]:
     """Return one status per detected non-age condition, using exact test/state targets."""
     statement = _norm(text)
@@ -211,6 +231,14 @@ def assess_conditions(text: str, facts: dict[str, str]) -> tuple[tuple[str, str]
         if key == "etiology" and "infectious" in required | observed and status == "contradicted":
             status = "unknown"
         assessed.append((key, status))
+
+    stages = _stages(statement)
+    if stages:
+        explicit_stage = fields.get("stage", "")
+        observations = (diagnosis, f"стадия {explicit_stage}")
+        observed_stages = {value for text in observations for value in _stages(text)}
+        ambiguous = any(_STAGE_RANGE.search(text) for text in (statement, *observations))
+        assessed.append(("stage", "unknown" if ambiguous else _classify(stages, observed_stages)))
 
     tests = tuple(_tests(statement))
     if tests or _UNSPECIFIED_TEST.search(statement):

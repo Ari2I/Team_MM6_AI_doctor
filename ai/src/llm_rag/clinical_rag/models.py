@@ -16,6 +16,7 @@ class Block:
     context: str = ""
     context_ordinals: tuple[int, ...] = ()
     search_text: str = ""
+    heading_level: int = 0
 
 
 @dataclass(frozen=True)

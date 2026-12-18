@@ -22,6 +22,7 @@ from llm_rag.ml2.pro_evidence import merge_claims, parse_claims, pro_prompt
 
 from .applicability import local_claims, rank_for_patient
 from .compaction import compact_hits
+from .groups import mentions
 from .retriever import Retrieval
 
 
@@ -186,6 +187,26 @@ def select_packets(result: Retrieval, title: str, facts: dict, max_packets: int 
     ), packets
 
 
+def _check_membership(claim, result):
+    """A model hint or an ATC prefix alone cannot prove membership in the selected edition."""
+    if not claim.grounded or not claim.category:
+        return claim
+    quote = claim.citations[0].quote
+    if mentions(quote, result.inn):
+        return claim
+    evidence = {c.location for c in claim.citations[1:]}
+    sources = {h.block.ordinal: h.block.locator for h in result.hits}
+    if any(
+        link.kind == "explicit"
+        and link.proof
+        and re.search(r"(?<!\w)" + re.escape(link.term) + r"(?!\w)", quote, re.I)
+        and all(sources.get(i) in evidence for i in link.proof)
+        for link in result.groups
+    ):
+        return claim
+    return replace(claim, grounded=False, grounding_reason="NO_INN_LINK")
+
+
 def evaluate(
     result: Retrieval,
     title: str,
@@ -196,6 +217,7 @@ def evaluate(
     focused=False,
     prepared=None,
     local_diagnosis=None,
+    diagnostics=True,
 ) -> ClassificationResult:
     """Offline replay or caller-supplied guarded Pro. Never infer a letter from retrieval."""
     request = ClassificationRequest("local", "pair", title, result.inn, (), context or {})
@@ -230,35 +252,18 @@ def evaluate(
         except Exception:
             return stop(ClassificationStatus.PROVIDER_ERROR, "Не все пакеты удалось проверить.")
         try:
-            parsed = parse_claims(scoped, response)
-            claims.extend(local_claims(parsed, packet, result, local))
+            parsed = parse_claims(scoped, response, clinical=True)
+            checked = (_check_membership(claim, result) for claim in parsed)
+            claims.extend(local_claims(checked, packet, result, local))
         except InvalidModelResponse:
             return stop(ClassificationStatus.INVALID_RESPONSE, "Ответ не прошёл проверку цитат и схемы.")
-    # The historic validator supports ATC prefixes. This MVP requires a direct
-    # anchor or explicit membership in this very edition, never just a prefix.
     merged = merge_claims(request, claims, [])
-    if merged.proposed_category:
-        from .groups import mentions
-
-        for claim in claims:
-            if not claim.grounded or not claim.category:
-                continue
-            if not mentions(claim.citations[0].quote, result.inn):
-                evidence = {c.location for c in claim.citations[1:]}
-                sources = {h.block.ordinal: h.block.locator for h in result.hits}
-                if not any(
-                    link.kind == "explicit"
-                    and re.search(
-                        r"(?<!\w)" + re.escape(link.term) + r"(?!\w)", claim.citations[0].quote, re.I
-                    )
-                    and all(sources.get(i) in evidence for i in link.proof)
-                    for link in result.groups
-                ):
-                    return replace(
-                        merged,
-                        status=ClassificationStatus.NEEDS_REVIEW,
-                        proposed_category=None,
-                        assessment=None,
-                        review_reason="Принадлежность к группе требует подтверждения.",
-                    )
+    if diagnostics:
+        # The integration bridge uses a closed external schema. The standalone
+        # report also records why the role passed or failed, independently of facts.
+        grounds = tuple(
+            dict(ground, grounding_reason=claim.grounding_reason)
+            for ground, claim in zip(merged.grounds, claims, strict=True)
+        )
+        return replace(merged, grounds=grounds)
     return merged

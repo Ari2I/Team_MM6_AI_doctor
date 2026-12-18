@@ -12,6 +12,7 @@ from .classifier import (
     _RULES, _citation, _group_support, _quote_options, _role_supported, policy_fingerprint, prompt_for,
 )
 from .pro_conditions import check_conditions, check_purpose, purpose_key
+from .pro_recommendations import is_recommendation_structure, supports_recommendation
 from .registry import inn_key
 
 
@@ -53,7 +54,7 @@ SCHEMA = {
     }}},
 }
 _VALIDATOR = Draft202012Validator(SCHEMA)
-POLICY_VERSION = "ml2-pro-pilot.1"
+POLICY_VERSION = "ml2-pro-pilot.2"
 _NO_EFFECT = r"эффективност\w*.{0,30}не (?:доказан|подтвержден|установлен)|нет доказательств эффективности"
 _NOT_ACTION = r"изучал[а-я]*|наблюдал[а-я]*|оценивал[а-я]*|участвовал[а-я]*|\bв исследовании\b|\bмониторинг\b"
 _HAS_ACTION = r"рекоменду|рекомендован|показан|назнача|применя|использу|перв.{0,12}лини"
@@ -69,7 +70,7 @@ _ACTS = {
 
 def pro_policy_fingerprint():
     _, parent = policy_fingerprint()
-    payload = json.dumps([parent, _PROMPT, SCHEMA], ensure_ascii=False, sort_keys=True)
+    payload = json.dumps([POLICY_VERSION, parent, _PROMPT, SCHEMA], ensure_ascii=False, sort_keys=True)
     return POLICY_VERSION, sha256(payload.encode()).hexdigest()
 
 
@@ -108,37 +109,47 @@ class Claim:
     grounded: bool
     citations: tuple
     conditions: tuple
+    grounding_reason: str = ""
 
 
-def _anchor(request, citation, role, action):
+def _anchor(request, citation, role, action, *, clinical=False):
+    """Return exact evidence and a local decision code. Never trust a model-supplied verdict."""
     quote = citation.quote
     rule = _RULES.assessments[role]
     if action == "mention":
-        return (citation,)
+        return (citation,), "MENTION"
     if action == "restrict":
         core = _RULES.assessments[Assessment.CORE_TREATMENT]
         rule = core.model_copy(update={"quote_patterns": core.reject_patterns, "reject_patterns": ()})
     elif action == "no_effect":
         rule = rule.model_copy(update={"quote_patterns": [_NO_EFFECT]})
-    elif (
-        not re.search(_HAS_ACTION, quote, re.I)
-        or re.search(_NOT_ACTION, quote, re.I)
-        or re.search(r"симптоматическ.{0,30}перв.{0,12}лини|перв.{0,12}лини.{0,30}симптоматическ", quote, re.I)
-    ):
-        return ()
+    elif re.search(_NOT_ACTION, quote, re.I):
+        return (), "NON_THERAPEUTIC_CONTEXT"
+    elif re.search(r"симптоматическ.{0,30}перв.{0,12}лини|перв.{0,12}лини.{0,30}симптоматическ", quote, re.I):
+        return (), "AMBIGUOUS_ROLE"
+    elif clinical and role == Assessment.CORE_TREATMENT and is_recommendation_structure(quote):
+        if supports_recommendation(request.inn, quote, rule):
+            return (citation,), "RECOMMENDATION_STRUCTURE"
+        return (), "UNVERIFIED_STRUCTURE"
+    elif not re.search(_HAS_ACTION, quote, re.I):
+        return (), "NO_ACTION"
+    inn = re.escape(inn_key(request.inn)).replace(r"\ ", r"\s+")
     if _role_supported(request.inn, quote, rule):
-        inn = re.escape(inn_key(request.inn)).replace(r"\ ", r"\s+")
         # Отдельные предложения и части с другим подлежащим не наследуют действие.
         if any(_role_supported(request.inn, clause, rule) for clause in re.split(
             r";|:(?=\s)|,\s*(?:а\s|но\s|рекомендуется\s)|\s[—–]\s", quote
         )) and not re.search(inn + r"[а-я]{0,3}\s+(?:изучал|исследовал|упомина)", quote, re.I):
-            return (citation,)
-        return ()
+            return (citation,), "DIRECT"
+        return (), "UNLINKED_CLAUSE"
     linked = _group_support(request, citation, rule)
-    return (citation, *linked) if linked else ()
+    if linked:
+        return (citation, *linked), "GROUP"
+    if not re.search(r"(?<!\w)" + inn + r"[а-я]{0,3}(?!\w)", quote, re.I):
+        return (), "NO_INN_LINK"
+    return (), "UNVERIFIED_ROLE"
 
 
-def parse_claims(request, response):
+def parse_claims(request, response, *, clinical=False):
     """Восстановить цитаты и проверить роль, цель и условия каждого тезиса."""
     if not _VALIDATOR.is_valid(response):
         raise InvalidModelResponse("Ответ Pro не соответствует схеме разбора оснований.")
@@ -155,12 +166,13 @@ def parse_claims(request, response):
             raise InvalidModelResponse("Условие и основание относятся к разным редакциям КР.")
         purpose = row["purpose"].strip()
         action, category, role = row["action"], row["category"], Assessment(row["role"])
-        grounded = (
-            _ACTS.get(role) == (action, category)
-            and (not purpose or purpose in anchor.quote)
-            and (action != "no_effect" or bool(purpose))
-        )
-        citations = _anchor(request, anchor, role, action) if grounded else ()
+        citations = ()
+        if _ACTS.get(role) != (action, category):
+            reason = "ROLE_MISMATCH"
+        elif (purpose and purpose not in anchor.quote) or (action == "no_effect" and not purpose):
+            reason = "INVALID_PURPOSE"
+        else:
+            citations, reason = _anchor(request, anchor, role, action, clinical=clinical)
         conditions = []
         if action != "mention":
             condition_refs += [
@@ -175,7 +187,7 @@ def parse_claims(request, response):
             conditions += check_purpose(purpose, request.context)
         related = tuple(dict.fromkeys((*(citations or (anchor,)), *(index[r] for r in condition_refs))))
         result.append(Claim(ref, category, action, role, purpose, target, row["explanation"],
-                            bool(citations), related, tuple(conditions)))
+                            bool(citations), related, tuple(conditions), reason))
     # Сохранить явно выраженный запрет по этому МНН, даже если модель его пропустила.
     reported_restrictions = {claim.ref for claim in result if claim.action == "restrict" and claim.grounded}
     role = Assessment.EXPLICITLY_NOT_RECOMMENDED
@@ -183,17 +195,19 @@ def parse_claims(request, response):
     for ref, citation in index.items():
         if ref in reported_restrictions or not any(re.search(p, citation.quote, re.I) for p in negatives):
             continue
-        citations = _anchor(request, citation, role, "restrict")
+        citations, reason = _anchor(request, citation, role, "restrict")
         if citations:
             result.append(Claim(
                 ref, None, "restrict", role, "", None, "", True, citations,
-                tuple(check_conditions(citation.quote, request.context)),
+                tuple(check_conditions(citation.quote, request.context)), reason,
             ))
     return result
 
 
 def _applicability(claim):
     statuses = {c["status"] for c in claim.conditions}
+    if not statuses and claim.category and not claim.grounded:
+        return "UNKNOWN"
     for status in ("CONFLICT", "NOT_MET", "UNKNOWN"):
         if status in statuses:
             return status

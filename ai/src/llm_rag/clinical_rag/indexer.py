@@ -14,7 +14,7 @@ from .lsa import LocalLSA
 from .models import Block
 from .parser import parse_edition
 
-PARSER_VERSION = "structural-v4"
+PARSER_VERSION = "structural-v5"
 
 
 class LocalTrigrams:
@@ -74,18 +74,29 @@ def prepare(
     if not re.fullmatch(r"[0-9]+_[0-9]+", edition) or not raw.get("name"):
         raise ValueError(f"Некорректная редакция: {source.name}")
     active = raw.get("status") == 0 and raw.get("apply_status") == "Применяется"
-    state = "eligible" if active else "excluded"
-    fingerprint = f"{PARSER_VERSION}:{state}:{digest}"
-    changed = index.fingerprint(edition) != fingerprint
-    if changed:
-        blocks = parse_edition(raw)
-        if not any(b.section.casefold().startswith("3. лечение") for b in blocks):
-            raise ValueError(f"Раздел лечения не найден: {edition}")
-        index.replace(edition, fingerprint, blocks)
-    else:
+    eligible_fingerprint = f"{PARSER_VERSION}:eligible:{digest}"
+    excluded_fingerprint = f"{PARSER_VERSION}:excluded:{digest}"
+    previous = index.fingerprint(edition)
+    if active and previous == eligible_fingerprint:
         blocks = index.blocks(edition)
+    elif previous == excluded_fingerprint or not active:
+        blocks = []
+    else:
+        blocks = parse_edition(raw)
+    # A bibliography, appendix or full-document fallback by itself must not
+    # turn a snapshot with an unavailable treatment section into usable evidence.
+    eligible = any(b.section.casefold().startswith("3. лечение") for b in blocks)
+    if not eligible:
+        blocks = []
+    fingerprint = eligible_fingerprint if eligible else excluded_fingerprint
+    changed = previous != fingerprint
+    if changed:
+        if eligible:
+            index.replace(edition, fingerprint, blocks)
+        else:
+            index.exclude(edition, fingerprint)
     encoded = False
-    if active and embedder is not None and not index.vectors(edition, vector_key(embedder)):
+    if eligible and embedder is not None and not index.vectors(edition, vector_key(embedder)):
         vectors = embedder.embed_documents([vector_text(b, embedder) for b in blocks])
         if not vectors or len(vectors[0]) != embedder.dimension:
             raise ValueError("Неверная размерность эмбеддингов")
@@ -102,6 +113,6 @@ def prepare(
         blocks=len(blocks),
         changed=changed,
         encoded=encoded,
-        eligible=active,
+        eligible=eligible,
         table_blocks=sum(bool(b.table_id) for b in blocks),
     )

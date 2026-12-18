@@ -67,6 +67,33 @@ def _implicit_bound(text, groups):
     return None
 
 
+_ADULTS_AND_CHILDREN = re.compile(
+    rf"\bвзросл\w*\s+и\s+дет(?:ям|ей|и)\s+(?:в\s+возрасте\s+)?"
+    rf"(?P<limit>(?:с|от)\s+(?:года|{_NUMBER}\s*{_UNIT}))(?!\w)"
+)
+
+
+def _joint_lower_bound(text: str, facts: dict[str, str]) -> str | None:
+    """A single lower bound after a coordinated adult and child population."""
+    match = _ADULTS_AND_CHILDREN.search(text)
+    if not match:
+        return None
+    rest = text[:match.start()] + " " + text[match.end():]
+    if (
+        _COMPLEX.search(text) or _unqualified_time(rest) or re.search(_AGE, rest)
+        or any(pattern.search(rest) for pattern in _GROUPS.values())
+        or re.match(r"\s*(?:и|до|от|[-–—])\s*\d", text[match.end():])
+    ):
+        return "unknown"
+    limit = re.sub(r"^(с|от) года$", "от 1 года", match["limit"])
+    bound = re.fullmatch(_BOUND, limit)
+    if not bound or _years(bound["number"], bound["unit"]) >= 18:
+        return "unknown"
+    if assess_age("Взрослые", facts) == "confirmed":
+        return "confirmed"
+    return assess_age("Дети " + limit, facts)
+
+
 def assess_age(text: str, facts: dict[str, str]) -> str | None:
     text = text.casefold()
     groups = {group for group, pattern in _GROUPS.items() if pattern.search(text)}
@@ -75,7 +102,9 @@ def assess_age(text: str, facts: dict[str, str]) -> str | None:
     implicit = _implicit_bound(text, groups) if not anchors else None
     if not (groups or anchors or unusual_child_group or implicit is not None):
         return None
-    if len(groups) > 1 or _COMPLEX.search(text) or len(anchors) > 1:
+    if len(groups) > 1:
+        return _joint_lower_bound(text, facts) or "unknown"
+    if _COMPLEX.search(text) or len(anchors) > 1:
         return "unknown"
 
     try:

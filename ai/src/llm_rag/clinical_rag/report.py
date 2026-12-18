@@ -5,6 +5,19 @@ from html import escape
 from pathlib import Path
 
 
+_REVIEW = {
+    "ROLE_MISMATCH": "Категория, действие и роль в ответе модели не согласованы.",
+    "INVALID_PURPOSE": "Сверить цель назначения с дословной формулировкой в КР.",
+    "NO_ACTION": "В цитате не распознано назначение. Сверить контекст рекомендации.",
+    "NON_THERAPEUTIC_CONTEXT": "Сверить, описывает ли цитата назначение или наблюдение и исследование.",
+    "AMBIGUOUS_ROLE": "Уточнить роль симптоматической терапии первой линии.",
+    "UNLINKED_CLAUSE": "Проверить, относятся ли действие и МНН к одной части предложения.",
+    "UNVERIFIED_STRUCTURE": "Сверить, входит ли МНН в назначение с учётом исключений и условий списка.",
+    "NO_INN_LINK": "Нет подтверждённой связи с МНН. Проверить название или принадлежность к группе.",
+    "UNVERIFIED_ROLE": "Цитата не подтверждает предложенную роль препарата.",
+}
+
+
 def e(value):
     return escape(str(value if value is not None else "—"), quote=True)
 
@@ -42,7 +55,7 @@ def card(row):
                     "Сверить, относится ли ограничение в цитате к цели и способу применения в заявке."
                 )
             if not g["grounded"] and g["model_category"]:
-                issues.append("Сверить цель назначения с дословной формулировкой в КР.")
+                issues.append(_REVIEW.get(g.get("grounding_reason"), "Сверить роль препарата по цитате КР."))
             for c in g["conditions"]:
                 if c["status"] in {"UNKNOWN", "CONFLICT", "NOT_MET"}:
                     issues.append("Проверить условие из КР — " + c["text"])

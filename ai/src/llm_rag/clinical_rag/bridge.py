@@ -32,7 +32,10 @@ def classify(prepared, base, complete, context):
     # are all terminal. Only the empty-fragment fallback needs Pro.
     if base.rule_applied or c.inn != result.inn or c.status != ClassificationStatus.NO_EVIDENCE:
         return base
-    value = evaluate(result, title, complete, context=context, prepared=packets, local_diagnosis=c.diagnosis)
+    value = evaluate(
+        result, title, complete, context=context, prepared=packets,
+        local_diagnosis=c.diagnosis, diagnostics=False,
+    )
     return replace(
         base,
         classification=replace(

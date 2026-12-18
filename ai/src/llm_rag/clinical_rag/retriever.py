@@ -12,7 +12,7 @@ from .lsa import LocalLSA
 from .groups import find_groups, mentions
 from .indexer import PARSER_VERSION, vector_key
 from .models import Block, GroupLink
-from .structure import structural_context
+from .structure import heading_context, same_branch, structural_context
 
 _CAUTION = re.compile(
     r"\b(?:не\s+(?:рекоменд|назнач|следует|примен|показан)|противопоказ|избег|кроме|"
@@ -24,7 +24,7 @@ _CAUTION = re.compile(
 _CONDITION = re.compile(
     r"\b(?:если|при условии|при наличии|при отсутствии|в случае|во время беременности|"
     r"детям|детей|дети|ребенк[ау]|ребёнк[ау]|взросл(?:ые|ых|ым)|младше|старше|"
-    r"до достижения|в возрасте|при непереносимости|беременным|при беременности)\b"
+    r"до достижения|в возрасте|при непереносимости|беременн\w*|стади\w*|осложнени\w*|профилактик\w*)\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:лет|год[а]?|месяц(?:а|ев)?)\b",
     re.I,
 )
@@ -85,15 +85,16 @@ class Retrieval:
     aliases: tuple[tuple[int, tuple[int, ...]], ...] = ()
     deferred: tuple[int, ...] = ()
     review_only: bool = False
+    headings: tuple[tuple[int, tuple[int, ...]], ...] = ()
 
 
-def _neighbours(block, by_id):
+def _neighbours(block, by_id, headings):
     if block.table_id:
         return list(block.context_ordinals)
     return [
         i
         for i in (block.ordinal - 1, block.ordinal + 1)
-        if (other := by_id.get(i)) and not other.table_id and other.section == block.section
+        if (other := by_id.get(i)) and not other.table_id and same_branch(block, other, headings)
     ]
 
 
@@ -179,6 +180,7 @@ def retrieve(
             semantic.add(i)
 
     structures = structural_context(blocks)
+    headings = heading_context(blocks)
     hits = []
     for i in sorted(selected):
         b = by_id[i]
@@ -204,13 +206,15 @@ def retrieve(
             # qualify it. Do not lose that neighbour when replacing the window.
             for edge in (structures[i][0], structures[i][-1]):
                 related.update(
-                    p for p in _neighbours(by_id[edge], by_id) if p not in structures and _protected(by_id[p])
+                    p for p in _neighbours(by_id[edge], by_id, headings) if p not in structures and _protected(by_id[p])
                 )
         elif i not in semantic or b.table_id:
-            related.update(_neighbours(b, by_id))
+            related.update(_neighbours(b, by_id, headings))
         # An adjacent comment or a group proof may itself depend on a thesis.
         for ordinal in tuple(related):
             related.update(structures.get(ordinal, ()))
+        for ordinal in (i, *related):
+            related.update(headings.get(ordinal, ()))
         related.discard(i)
         context = tuple(by_id[p] for p in sorted(related))
         # Priority belongs to the whole bundle. A restriction in the parent
@@ -225,4 +229,8 @@ def retrieve(
             hit.block.ordinal,
         )
     )
-    return Retrieval(edition, fingerprint, inn, "CANDIDATES", len(direct), groups, tuple(hits))
+    retained = {part.ordinal for hit in hits for part in (hit.block, *hit.related)}
+    return Retrieval(
+        edition, fingerprint, inn, "CANDIDATES", len(direct), groups, tuple(hits),
+        headings=tuple((ordinal, parents) for ordinal, parents in headings.items() if ordinal in retained),
+    )
