@@ -13,13 +13,14 @@ from llm_rag.evidence_snapshot import EvidenceDocument, EvidenceSnapshot
 from llm_rag.ml2.classifier import ClassificationStatus
 from llm_rag.ml2.evidence_selection import EvidenceContextLimit
 from llm_rag.ml2.registry import RegistryIndex
-from .application import MESSAGES, catalog, choose
+from .application import MESSAGES, catalog, choose, facts
+from .applicability import review_conditions
 from .diagnosis import coding_aliases, match_title
 from .diagnosis_context import parse_diagnosis
 from .database import ClinicalIndex
 from .dense import Dense
 from .indexer import PARSER_VERSION
-from .pro import adaptive_packets, evaluate
+from .pro import evaluate, select_packets
 from .retriever import retrieve
 from .sync import current
 
@@ -31,7 +32,7 @@ def classify(prepared, base, complete, context):
     # are all terminal. Only the empty-fragment fallback needs Pro.
     if base.rule_applied or c.inn != result.inn or c.status != ClassificationStatus.NO_EVIDENCE:
         return base
-    value = evaluate(result, title, complete, context=context, prepared=packets)
+    value = evaluate(result, title, complete, context=context, prepared=packets, local_diagnosis=c.diagnosis)
     return replace(
         base,
         classification=replace(
@@ -49,10 +50,12 @@ def _review_action(result):
     message = MESSAGES["NEEDS_REVIEW"]
     if result.status == "NO_MENTION":
         return f"{message} {MESSAGES['NO_MENTION']}"
-    direct = sorted(
-        (hit.block for hit in result.hits if hit.reason == "direct"),
-        key=lambda b: (not b.section.startswith("3."), b.ordinal),
-    )
+    if result.deferred:
+        message = (
+            MESSAGES["REVIEW_LIMIT"] + f" Вне подборки обязательных комплектов — {len(result.deferred)}."
+        )
+    message += review_conditions(result)
+    direct = [hit.block for hit in result.hits if hit.reason == "direct"]
     locations = ", ".join(block.locator for block in direct[:3])
     return f"{message} Упоминания МНН в КР {result.edition} для сверки: {locations}."
 
@@ -144,10 +147,11 @@ def prepare_snapshot(
             inn = index.resolve(p.name, p.dosage or "").mnn
             if not inn or "+" in inn or "/" in inn:
                 continue
-            identity = e.key, inn, d.name, d.icd10, d.recommendation_edition
+            local = facts(d)
+            identity = e.key, inn, d.name, d.icd10, d.recommendation_edition, tuple(sorted(local.items()))
             if identity in cache:
                 prepared[key] = cache[identity]
-                if manual:
+                if prepared[key][0].review_only:
                     issues[key] = "NEEDS_REVIEW"
                     actions[key] = _review_action(prepared[key][0])
                 continue
@@ -165,7 +169,7 @@ def prepare_snapshot(
                     "NO_MENTION",
                 ):
                     raise ValueError("Invalid retrieval")
-                packets = adaptive_packets(result, title)
+                result, packets = select_packets(result, title, local, manual=manual)
                 required = {"icd10": d.icd10}
                 if d.recommendation_edition:
                     required["recommendation_edition"] = e.key
@@ -190,7 +194,7 @@ def prepare_snapshot(
                             retrieved_at=state["retrieved_at"],
                         )
                 cache[identity] = prepared[key] = (result, title, packets)
-                if manual:
+                if result.review_only:
                     issues[key] = "NEEDS_REVIEW"
                     actions[key] = _review_action(result)
             except EvidenceContextLimit:

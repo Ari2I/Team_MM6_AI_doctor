@@ -20,15 +20,12 @@ from llm_rag.ml2.classifier import (
 from llm_rag.ml2.evidence_selection import EvidenceBundle, EvidenceContextLimit, pack_evidence
 from llm_rag.ml2.pro_evidence import merge_claims, parse_claims, pro_prompt
 
+from .applicability import local_claims, rank_for_patient
+from .compaction import compact_hits
 from .retriever import Retrieval
 
 
-def packets_for(result: Retrieval, title: str, *, focused=False):
-    """Preserve selected bundles instead of passing them through the old lexical gate again."""
-    if result.status != "CANDIDATES":
-        return ()
-    if not result.hits or result.direct_count < 1:
-        raise ValueError("Нет первичного упоминания МНН")
+def _fragment_builder(result, title):
     url = f"https://cr.minzdrav.gov.ru/preview-cr/{result.edition}"
     source_id = sha256(f"{url}:{result.fingerprint}".encode()).hexdigest()[:24]
 
@@ -42,13 +39,24 @@ def packets_for(result: Retrieval, title: str, *, focused=False):
         key = sha256(f"{source_id}:{block.ordinal}".encode()).hexdigest()[:24]
         return EvidenceFragment(key, source_id, title, result.edition, url, block.locator, block.text)
 
+    return fragment
+
+
+def packets_for(result: Retrieval, title: str, *, focused=False):
+    """Preserve selected bundles instead of passing them through the old lexical gate again."""
+    if result.status != "CANDIDATES":
+        return ()
+    if not result.hits or result.direct_count < 1:
+        raise ValueError("Нет первичного упоминания МНН")
+    fragment = _fragment_builder(result, title)
+
     # Pack supersets first within each priority. The packer can then reuse
     # their proofs and comments instead of emitting them in separate packets.
     bundles = []
     for hit in sorted(result.hits, key=lambda h: (not h.caution, -len(h.related), h.block.ordinal)):
         # Skip unflagged lexical context in focused mode. Each selected anchor
         # still carries its own complete local context.
-        if focused and hit.reason == "context" and not hit.caution:
+        if focused and not hit.focused:
             continue
         members = tuple(fragment(b) for b in sorted((hit.block, *hit.related), key=lambda b: b.ordinal))
         bundles.append(EvidenceBundle(members, 0 if hit.caution else 1))
@@ -99,6 +107,85 @@ def adaptive_packets(result: Retrieval, title: str, max_packets: int = 4):
     return packets
 
 
+def _repack(result, title, hits, limit):
+    """Reuse space across priorities, without breaking a bundle or shortening any text."""
+    fragment = _fragment_builder(result, title)
+    packets = []
+    deferred = []
+    cache = {}
+
+    def member(block):
+        if block not in cache:
+            cache[block] = fragment(block)
+        return cache[block]
+
+    def fits(candidate):
+        if len(candidate) > 12:
+            return False
+        request = ClassificationRequest("local", "pair", title, result.inn, tuple(candidate.values()), {})
+        try:
+            return len(pro_prompt(request)[1].encode()) <= 24000
+        except ValueError:
+            return False
+
+    for hit in hits:
+        if not hit.focused:
+            continue
+        optional = hit.optional_supplement
+        if deferred and optional:
+            continue
+        try:
+            bundle = {b.ordinal: member(b) for b in (hit.block, *hit.related)}
+        except EvidenceContextLimit:
+            if not optional:
+                deferred.append(hit.block.ordinal)
+            continue
+        # Prefer reusing the same headers, group proofs and surrounding paragraphs.
+        order = sorted(packets, key=lambda p: (-len(p.keys() & bundle.keys()), -len(p)))
+        for packet in order:
+            if bundle.keys() <= packet.keys():
+                break
+            if fits(packet | bundle):
+                packet.update(bundle)
+                break
+        else:
+            if len(packets) < limit and fits(bundle):
+                packets.append(bundle)
+            elif not optional:
+                deferred.append(hit.block.ordinal)
+    return tuple(tuple(p[i] for i in sorted(p)) for p in packets), tuple(deferred)
+
+
+def select_packets(result: Retrieval, title: str, facts: dict, max_packets: int = 4, *, manual=False):
+    """Return all local evidence plus bounded packets. A partial set is strictly review-only."""
+    if max_packets < 1:
+        raise ValueError("Ожидается положительный лимит пакетов")
+    ranked = rank_for_patient(result, facts)
+    ranked = replace(ranked, review_only=ranked.review_only or manual)
+    try:
+        return ranked, adaptive_packets(ranked, title, max_packets)
+    except EvidenceContextLimit:
+        pass
+
+    compact, aliases = compact_hits(ranked.hits)
+    required = tuple(h for h in compact if not h.optional_supplement)
+    extra = tuple(h for h in compact if h.optional_supplement)
+    packets, deferred = _repack(ranked, title, (*required, *extra), max_packets)
+    if deferred:
+        # Large bundles first can remove fragmentation. A partial alternative
+        # must never displace the clinically ranked local review set.
+        largest = sorted(required, key=lambda hit: -len(hit.related))
+        other, missing = _repack(ranked, title, (*largest, *extra), max_packets)
+        if not missing:
+            packets, deferred = other, ()
+    return replace(
+        ranked,
+        aliases=tuple(aliases.items()),
+        deferred=deferred,
+        review_only=ranked.review_only or bool(deferred),
+    ), packets
+
+
 def evaluate(
     result: Retrieval,
     title: str,
@@ -108,6 +195,7 @@ def evaluate(
     max_packets: int = 4,
     focused=False,
     prepared=None,
+    local_diagnosis=None,
 ) -> ClassificationResult:
     """Offline replay or caller-supplied guarded Pro. Never infer a letter from retrieval."""
     request = ClassificationRequest("local", "pair", title, result.inn, (), context or {})
@@ -115,6 +203,8 @@ def evaluate(
     def stop(status, reason):
         return merge_claims(request, [], [(status, reason)])
 
+    if result.review_only or result.deferred:
+        return stop(ClassificationStatus.NEEDS_REVIEW, "Фрагменты подготовлены только для локальной сверки.")
     if result.status == "NO_MENTION":
         return stop(ClassificationStatus.NO_EVIDENCE, "МНН не найдено в тексте выбранной редакции.")
     if result.status != "CANDIDATES":
@@ -128,6 +218,9 @@ def evaluate(
             ClassificationStatus.NEEDS_REVIEW,
             f"Требуется {len(packets)} пакетов при лимите {max_packets}. Вызовов не было.",
         )
+    local = dict(request.context)
+    if local_diagnosis:
+        local["diagnosis"] = local_diagnosis
     claims = []
     for packet in packets:
         scoped = replace(request, fragments=packet)
@@ -137,7 +230,8 @@ def evaluate(
         except Exception:
             return stop(ClassificationStatus.PROVIDER_ERROR, "Не все пакеты удалось проверить.")
         try:
-            claims.extend(parse_claims(scoped, response))
+            parsed = parse_claims(scoped, response)
+            claims.extend(local_claims(parsed, packet, result, local))
         except InvalidModelResponse:
             return stop(ClassificationStatus.INVALID_RESPONSE, "Ответ не прошёл проверку цитат и схемы.")
     # The historic validator supports ATC prefixes. This MVP requires a direct

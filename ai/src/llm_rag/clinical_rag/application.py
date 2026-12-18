@@ -10,12 +10,12 @@ import re
 from llm_rag.integration_excel import read_integration_card
 from llm_rag.ml2.official import parse_passport_codes, POPULATIONS
 from llm_rag.ml2.registry import RegistryIndex, RegistrySnapshot
-from llm_rag.ml2.evidence_selection import EvidenceContextLimit
 from .engines import LivePro, local_extract
 from .indexer import prepare
 from .diagnosis import coding_aliases, match_title
 from .diagnosis_context import parse_diagnosis
-from .pro import adaptive_packets, evaluate, packets_for
+from .pro import evaluate, select_packets
+from .applicability import review_conditions
 from .retriever import retrieve
 
 
@@ -127,7 +127,12 @@ MESSAGES = {
 def facts(diagnosis):
     c = diagnosis.conditions
     fields = dict(
-        age=c.age_years, age_group=c.recommendation_population, severity=c.severity, purpose=c.purpose
+        diagnosis=diagnosis.name,
+        age=c.age_years,
+        age_group=c.recommendation_population,
+        severity=c.severity,
+        purpose=c.purpose,
+        pregnant=c.pregnant,
     )
     return {k: str(v) for k, v in fields.items() if v is not None} | {
         "source." + k: v for k, v in c.source_cells.items()
@@ -251,10 +256,9 @@ class Application:
             hit_count=len(retrieval.hits),
             fingerprint=retrieval.fingerprint,
         )
-        ordered = sorted(
-            retrieval.hits,
-            key=lambda h: (h.reason != "direct", not h.block.section.startswith("3."), not h.caution),
-        )
+        local = facts(diagnosis)
+        retrieval, packets = select_packets(retrieval, edition.title, local, self.max_packets, manual=manual)
+        row.update(packets=len(packets), deferred=list(retrieval.deferred), aliases=dict(retrieval.aliases))
         row["candidates"] = [
             dict(
                 location=h.block.locator,
@@ -263,27 +267,22 @@ class Application:
                 kind=h.reason,
                 caution=h.caution,
                 ordinal=h.block.ordinal,
+                checks=[dict(ordinal=i, field=field, status=status) for i, field, status in h.checks],
+                related=[dict(ordinal=b.ordinal, location=b.locator, quote=b.text) for b in h.related],
             )
-            for h in ordered
+            for h in retrieval.hits
         ]
-        if manual:
-            return stop(row, "NEEDS_REVIEW")
-        try:
-            packets = (
-                adaptive_packets(retrieval, edition.title, self.max_packets)
-                if self.live
-                else packets_for(retrieval, edition.title, focused=True)
-            )
-            row["packets"] = len(packets)
-        except EvidenceContextLimit:
-            return stop(row, "REVIEW_LIMIT")
+        if retrieval.review_only:
+            status = "REVIEW_LIMIT" if retrieval.deferred else "NEEDS_REVIEW"
+            return stop(row, status, MESSAGES[status] + review_conditions(retrieval))
         result = evaluate(
             retrieval,
             edition.title,
             self.live or local_extract,
-            context=facts(diagnosis),
+            context={k: v for k, v in local.items() if k != "diagnosis"},
+            local_diagnosis=diagnosis.name,
             prepared=packets,
-            max_packets=self.max_packets if self.live else row["packets"],
+            max_packets=self.max_packets,
         )
         row["evidence"] = [dict(quote=c.quote, location=c.location) for c in result.citations]
         row["grounds"] = list(result.grounds)

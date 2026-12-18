@@ -523,3 +523,63 @@ def test_benchmark_replays_one_snapshot_without_model_calls(managed, monkeypatch
     pointer.write_text(json.dumps(dict(state, checked=state["checked"] + 86400)))
     with pytest.raises(ValueError, match="timestamp"):
         benchmark.replay([request], gold, root, cfg, registry, archived=True)
+
+
+def test_managed_overflow_has_staff_action_but_no_model_call(managed, monkeypatch):
+    from dataclasses import replace
+    from llm_rag.clinical_rag import bridge
+    from llm_rag.integration import analyze_request
+
+    request, options, calls, payloads = managed
+    original = bridge.retrieve
+
+    def many_hits(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if not result.hits:
+            return result
+        hit = result.hits[0]
+        hits = tuple(
+            replace(hit, block=replace(hit.block, ordinal=i, locator=f"абз. {i}"), related=())
+            for i in range(1, 51)
+        )
+        return replace(result, hits=hits, direct_count=len(hits))
+
+    monkeypatch.setattr(bridge, "retrieve", many_hits)
+    response = analyze_request(request, options=options)
+    assert not calls and not payloads
+    assert not response.unprocessed_pairs
+    assert "NEEDS_REVIEW" in response.pairs[0].reasons
+    assert "Вне подборки" in response.pairs[0].staff_actions[0]
+    assert all(not pair.decision.proposed_category for pair in response.pairs)
+
+
+def test_same_diagnosis_different_patients_do_not_share_applicability(managed, monkeypatch):
+    from dataclasses import replace
+    from pathlib import Path
+    from llm_rag.clinical_rag import bridge, sync
+    from llm_rag.integration_contracts import LocalConditions
+    from llm_rag.ml2.registry import RegistrySnapshot
+
+    request, options, _, _ = managed
+    _, cfg = sync.config()
+    root = Path(options.clinical_dir)
+    registry = RegistrySnapshot.load(Path(cfg["RAG_CLINICAL_REGISTRY"]))
+    first = request.diagnoses[0]
+    first.conditions = LocalConditions(age_years="12")
+    second = first.model_copy(update={"diagnosis_id": "extra", "conditions": LocalConditions(age_years="32")})
+    request.diagnoses.append(second)
+    link = request.links[0]
+    links = [link, link.model_copy(update={"diagnosis_id": "extra"})]
+    original = bridge.retrieve
+
+    def with_age(*args, **kwargs):
+        result = original(*args, **kwargs)
+        hit = result.hits[0]
+        age = replace(hit.block, text="Взрослым рекомендуется учебное средство.")
+        return replace(result, hits=(replace(hit, block=age, related=()),))
+
+    monkeypatch.setattr(bridge, "retrieve", with_age)
+    _, _, _, prepared, _, _ = bridge.prepare(request, registry, float("inf"), links, (), root, cfg)
+    values = [prepared[item.item_id, item.diagnosis_id] for item in links]
+    assert [r.hits[0].checks[0][2] for r, _, _ in values] == ["contradicted", "confirmed"]
+    assert values[0][2][0][0].fragment_id != values[1][2][0][0].fragment_id

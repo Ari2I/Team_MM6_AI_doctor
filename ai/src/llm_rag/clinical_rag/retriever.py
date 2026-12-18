@@ -41,6 +41,20 @@ class Hit:
     caution: bool
     related: tuple[Block, ...]
     weak_group: bool = False
+    # (source ordinal, condition name, local status), never copied into prompts.
+    checks: tuple[tuple[int, str, str], ...] = ()
+
+    @property
+    def focused(self) -> bool:
+        # FTS also finds every dosage cell carrying a matching table header.
+        # Its inherited checks belong to that header, not to every dose.
+        return (
+            self.reason != "context"
+            or self.caution
+            or any(
+                ordinal == self.block.ordinal and status != "confirmed" for ordinal, _, status in self.checks
+            )
+        )
 
     @property
     def optional_semantic(self) -> bool:
@@ -53,6 +67,7 @@ class Hit:
         return (
             (self.reason == "semantic" or (self.reason == "group" and self.weak_group))
             and not self.caution
+            and not self.checks
             and not any(_protected(b) for b in (self.block, *self.related))
         )
 
@@ -66,6 +81,10 @@ class Retrieval:
     direct_count: int = 0
     groups: tuple[GroupLink, ...] = ()
     hits: tuple[Hit, ...] = ()
+    # Keep every original hit for local audit, including any omitted by the budget.
+    aliases: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    deferred: tuple[int, ...] = ()
+    review_only: bool = False
 
 
 def _neighbours(block, by_id):

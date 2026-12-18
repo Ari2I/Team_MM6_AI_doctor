@@ -42,12 +42,32 @@ def covered_in_one_packet(excerpt, packets):
             for f in packet
             if f.version == excerpt["edition"]
         ]
-        if all(
-            any(part in text and (not locator or locator == location) for text, location in fragments)
-            for part, locator in paragraphs
-        ):
+        if _contains(paragraphs, fragments):
             return True
     return False
+
+
+def _contains(paragraphs, fragments):
+    return all(
+        any(part in text and (not locator or locator == location) for text, location in fragments)
+        for part, locator in paragraphs
+    )
+
+
+def covered_locally(excerpt, hits):
+    """Match one full local bundle, including material withheld from Pro."""
+    paragraphs = _reference_paragraphs(excerpt)
+    return any(
+        _contains(
+            paragraphs,
+            [
+                (_norm(b.text), _norm(b.locator))
+                for b in (h.block, *h.related)
+                if b.edition == excerpt["edition"]
+            ],
+        )
+        for h in hits
+    )
 
 
 def replay(cards, gold, root, cfg, registry, *, archived=False, compare=False):
@@ -79,6 +99,13 @@ def _measure(cards, gold, root, cfg, registry, snapshot, *, with_vectors=True, w
         with_expected_category=0,
         ready_with_expected_category=0,
         ready_with_manual_review=0,
+        overflow_review=0,
+        deferred_bundles=0,
+        aliased_fragments=0,
+        intact_ready=0,
+        intact_manual=0,
+        intact_local_bundles=0,
+        packets_for_review=0,
         excerpts=0,
         available=0,
         delivered=0,
@@ -111,14 +138,24 @@ def _measure(cards, gold, root, cfg, registry, snapshot, *, with_vectors=True, w
             counts["pairs"] += 1
             issue = issues.get(pair)
             packets = ()
+            hits = ()
             if pair in prepared:
                 result, _, packets = prepared[pair]
+                hits = getattr(result, "hits", ())
+                deferred = getattr(result, "deferred", ())
+                counts["overflow_review"] += bool(deferred)
+                counts["deferred_bundles"] += len(deferred)
+                counts["aliased_fragments"] += sum(len(ids) for _, ids in getattr(result, "aliases", ()))
                 status = "READY" if packets else result.status
+                if deferred or getattr(result, "review_only", False):
+                    status = "NEEDS_REVIEW"
             else:
                 status = issue or "INN_UNRESOLVED"
             if issue == "NEEDS_REVIEW":
                 status = issue
             counts["packets"] += len(packets)
+            if status == "NEEDS_REVIEW":
+                counts["packets_for_review"] += len(packets)
             counts["ready_with_manual_review"] += bool(packets) and status == "NEEDS_REVIEW"
             outcomes[status] += 1
             if row["expected_category"]:
@@ -131,10 +168,13 @@ def _measure(cards, gold, root, cfg, registry, snapshot, *, with_vectors=True, w
                 if excerpt["edition"] not in state["counts"]:
                     continue
                 counts["available"] += 1
+                counts["intact_local_bundles"] += covered_locally(excerpt, hits)
                 found = covered(excerpt, packets)
                 intact = found and covered_in_one_packet(excerpt, packets)
                 counts["delivered"] += found
                 counts["intact_delivered"] += intact
+                if intact:
+                    counts["intact_manual" if status == "NEEDS_REVIEW" else "intact_ready"] += 1
                 if excerpt["id"] in row["supporting_ids"]:
                     counts["positive_available"] += 1
                     counts["positive_delivered"] += found
