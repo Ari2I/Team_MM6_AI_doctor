@@ -7,7 +7,10 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from time import monotonic
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from llm_rag.clinical_decision import Catalog
 
 from llm_rag.contracts import RetrievalInfo
 from llm_rag.corpus import Corpus, normalize
@@ -47,6 +50,7 @@ class IntegrationResources:
     prepared_pairs: dict | None = None
     source_actions: dict | None = None
     vector_metadata: object | None = None
+    reviewed_catalog: "Catalog | None" = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +139,12 @@ def _run(
     """Открыть и закрыть клиент в границах одной заявки."""
     options = options or IntegrationOptions()
     request = IntegrationRequest.model_validate(request.model_dump())
+    if resources.reviewed_catalog is not None and (
+        resources.provider_factory is not None or resources.embedding_factory is not None
+        or resources.prepared_pairs is not None
+        or resources.pro_evidence
+    ):
+        raise ValueError("Для проверенных утверждений используйте только локальные ресурсы.")
     if resources.provider_factory is None:
         return _analyze_request(request, resources=resources, options=options, start=start)
     from contextlib import ExitStack
@@ -208,11 +218,19 @@ def _analyze_request(
     # A partial corpus must not route uncovered managed pairs through the
     # legacy prompt, which lacks the selected edition's packet boundaries.
     use_pro = resources.pro_evidence and (approved is None or resources.prepared_pairs is not None)
-    if use_pro:
-        from llm_rag.ml2.pro_evidence import pro_policy_fingerprint as policy_fingerprint
+    reviewed = None
+    if resources.reviewed_catalog is not None:
+        from llm_rag.clinical_decision.adapter import ReviewedIndex
+
+        reviewed = ReviewedIndex(resources.reviewed_catalog, snapshot)
+        policy_version, policy_sha = reviewed.fingerprint()
     else:
-        from llm_rag.ml2.classifier import policy_fingerprint
-    policy_version, policy_sha = policy_fingerprint()
+        if use_pro:
+            from llm_rag.ml2.pro_evidence import pro_policy_fingerprint as policy_fingerprint
+        else:
+            from llm_rag.ml2.classifier import policy_fingerprint
+        policy_version, policy_sha = policy_fingerprint()
+    structured = use_pro or reviewed is not None
     manifest = IntegrationManifest(
         registry=_descriptor(resources.registry, resources.registry.version) if resources.registry else None,
         clinical=_descriptor(snapshot, snapshot.snapshot_version),
@@ -347,7 +365,7 @@ def _analyze_request(
                 context["age_group"] = population
             if diagnosis.conditions.pregnant is not None:
                 context["pregnant"] = str(diagnosis.conditions.pregnant).lower()
-            if use_pro:
+            if structured:
                 for field in ("severity", "purpose"):
                     fact = getattr(diagnosis.conditions, field)
                     if fact is not None:
@@ -433,12 +451,14 @@ def _analyze_request(
                 trade_name=purchase.name,
                 dosage=purchase.dosage,
                 context=context,
-                fragments=() if managed and provider is not None else fragments,
+                fragments=() if reviewed is not None or (managed and provider is not None) else fragments,
                 evidence_limits={
                     "max_context_bytes": options.max_context_bytes, "similarities": similarities,
                     "checkpoint": checkpoint, "pro": use_pro,
                 } if provider is not None and approved is None and not managed else None,
             )
+            if reviewed is not None and issue is None:
+                evaluation = reviewed.classify(evaluation, context, purchase.inn)
             if managed and prepared is not None:
                 from llm_rag.clinical_rag.bridge import classify
 
@@ -468,7 +488,7 @@ def _analyze_request(
                 context=context,
                 dosage_check=evaluation.dosage_check,
             )
-            if inp.citations and (not use_pro or evaluation.rule_applied):
+            if inp.citations and (not structured or evaluation.rule_applied):
                 unapproved = not evaluation.rule_applied
                 if unapproved:
                     # Сверка текста цитаты не устанавливает её клиническую применимость.
@@ -488,30 +508,30 @@ def _analyze_request(
                     ):
                         inp.missing_context.append("context.age")
             evidence = verify_ml2_evidence(inp, snapshot, approved_corpus=approved)
-            if use_pro and proposal and (evidence.status != "VERIFIED" or form.status == "MISMATCH"):
+            if structured and proposal and (evidence.status != "VERIFIED" or form.status == "MISMATCH"):
                 proposal = None
                 inp.category = None
                 inp.ml2_status = "NEEDS_REVIEW"
                 inp.classification_reason = "Сверьте форму препарата и подтверждение цитат в снимке КР."
             explanation = explain_pair(inp, evidence)
-            if use_pro and not proposal and inp.classification_reason:
+            if structured and (not proposal or reviewed is not None) and inp.classification_reason:
                 explanation.comment += " " + inp.classification_reason
             reasons = {
                 "INN_UNRESOLVED": "INN_UNRESOLVED",
                 "NO_EVIDENCE": "NO_EVIDENCE",
                 "NEEDS_CONTEXT": "NEEDS_CONTEXT",
-                "NEEDS_REVIEW": "NEEDS_REVIEW" if provider is not None else "MODEL_DISABLED",
+                "NEEDS_REVIEW": "NEEDS_REVIEW" if provider is not None or reviewed is not None else "MODEL_DISABLED",
                 "PROVIDER_ERROR": "AI_UNAVAILABLE",
                 "INVALID_RESPONSE": "AI_INVALID_RESPONSE",
                 "SOURCE_ERROR": "SOURCE_ERROR",
                 "CONFLICT": "CATEGORY_CONFLICT",
-            }.get(result.status.value)
+            }.get(inp.ml2_status)
             reasons = last_failure["reason"] or issue or reasons
             pair = IntegrationPair(
                 **identity,
                 decision=category_decision(upstream, proposal),
                 inn=result.inn,
-                policy_version=policy_version if use_pro else result.policy_version,
+                policy_version=policy_version if structured else result.policy_version,
                 evidence_status=explanation.evidence_status,
                 reasons=[reasons] if reasons else [],
                 conditions=list(result.conditions),
@@ -520,7 +540,7 @@ def _analyze_request(
                 form_status=form.status,
                 form_reason=form.reason,
                 classification_diagnostics=evaluation.classification_diagnostics,
-                pro_grounds=list(result.grounds) if use_pro else None,
+                pro_grounds=list(result.grounds) if structured else None,
             )
             if form.status == "MISMATCH":
                 pair.reasons.append("FORM_MISMATCH")
