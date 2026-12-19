@@ -65,6 +65,8 @@ export AUTH_LOGIN_KEY_HASH_SECRET='локальный секрет миниму�
 export AUTH_TRUSTED_ORIGINS='["http://localhost"]'
 export AUTH_COOKIE_SECURE=false
 export AUTH_DEV_ALLOW_INSECURE_COOKIE=true
+docker compose up -d db api
+docker compose exec -T api alembic upgrade head
 docker compose exec -it \
   -e AUTH_MODE \
   -e AUTH_LOGIN_KEY_HASH_SECRET \
@@ -74,32 +76,35 @@ docker compose exec -it \
   api python -m app.scripts.create_admin
 ```
 
-Вызовы ниже выполняются через web-порт Compose. Cookie сохраняется в временном
-файле с ограниченными правами. Значение пароля передаётся только в stdin
+В текущем A2 frontend/nginx ещё не проксирует `/auth`, поэтому curl выполняется
+внутри API-контейнера по `127.0.0.1:8000`. Cookie сохраняется в временном файле
+с ограниченными правами. Значение пароля передаётся только в stdin
 вспомогательного Python-процесса, а тело запроса не печатается.
 
 ```sh
+docker compose exec -it api sh
 COOKIE_JAR="$(mktemp)"
 chmod 600 "$COOKIE_JAR"
 read -r -s LOGIN_PASSWORD
 printf '\n'
 CSRF_JSON="$(curl --silent --show-error --cookie-jar "$COOKIE_JAR" \
-  -H 'Origin: http://localhost' http://localhost/auth/csrf)"
+  -H 'Origin: http://localhost' http://127.0.0.1:8000/auth/csrf)"
 CSRF_TOKEN="$(printf '%s' "$CSRF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
 LOGIN_JSON="$(printf '%s' "$LOGIN_PASSWORD" | python3 -c \
   'import json,sys; print(json.dumps({"login":"admin","password":sys.stdin.read()}))')"
 curl --silent --show-error --cookie "$COOKIE_JAR" --cookie-jar "$COOKIE_JAR" \
   -H 'Origin: http://localhost' -H "X-CSRF-Token: $CSRF_TOKEN" \
   -H 'Content-Type: application/json' --data "$LOGIN_JSON" \
-  http://localhost/auth/login
-curl --silent --show-error --cookie "$COOKIE_JAR" http://localhost/auth/me
-ME_JSON="$(curl --silent --show-error --cookie "$COOKIE_JAR" http://localhost/auth/me)"
+  http://127.0.0.1:8000/auth/login
+curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8000/auth/me
+ME_JSON="$(curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8000/auth/me)"
 ME_CSRF="$(printf '%s' "$ME_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
 curl --silent --show-error --include --cookie "$COOKIE_JAR" \
   -H 'Origin: http://localhost' -H "X-CSRF-Token: $ME_CSRF" \
-  -X POST http://localhost/auth/logout
+  -X POST http://127.0.0.1:8000/auth/logout
 rm -f "$COOKIE_JAR"
 unset LOGIN_PASSWORD AUTH_LOGIN_KEY_HASH_SECRET AUTH_TRUSTED_ORIGINS
+exit
 ```
 
 Агент Docker не запускал. Локально без Docker проверены `ruff check`,

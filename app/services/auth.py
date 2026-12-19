@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -101,7 +101,12 @@ class AuthService:
         )
         if row is None:
             raise RuntimeError("Не удалось создать ограничитель входа.")
-        if row.window_started_at + timedelta(seconds=self.settings.login_window_seconds) <= now:
+        lock_expired = row.locked_until is not None and row.locked_until <= now
+        window_expired = (
+            row.locked_until is None
+            and row.window_started_at + timedelta(seconds=self.settings.login_window_seconds) <= now
+        )
+        if lock_expired or window_expired:
             row.failure_count = 0
             row.window_started_at = now
             row.locked_until = None
@@ -112,22 +117,40 @@ class AuthService:
     def _is_locked(row: AuthThrottle, now: datetime) -> bool:
         return row.locked_until is not None and row.locked_until > now
 
-    def _failure(self, session: Session, login: str, ip: str, now: datetime) -> tuple[bool, bool]:
-        account = self._throttle(session, "account", login, now)
-        address = self._throttle(session, "ip", ip, now)
-        account.failure_count += 1
-        address.failure_count += 1
-        account_locked = account.failure_count >= self.settings.login_account_max_attempts
-        ip_locked = address.failure_count >= self.settings.login_ip_max_attempts
-        if account_locked:
-            account.locked_until = now + timedelta(seconds=self.settings.login_lock_seconds)
-        if ip_locked:
-            address.locked_until = now + timedelta(seconds=self.settings.login_lock_seconds)
-        return account_locked, ip_locked
+    def _failure(self, row: AuthThrottle, limit: int, now: datetime) -> bool:
+        if self._is_locked(row, now):
+            return False
+        row.failure_count += 1
+        if row.failure_count < limit:
+            return False
+        row.locked_until = now + timedelta(seconds=self.settings.login_lock_seconds)
+        return True
 
     def create_pre_session(self, session: Session, ip: str) -> tuple[str, str]:
         now = self._now()
-        raw = secrets.token_bytes(self.settings.csrf_token_bytes)
+        ip_key = self._scope_hash("ip", normalize_ip(ip))
+        address = self._throttle(session, "ip", normalize_ip(ip), now)
+        if self._is_locked(address, now):
+            raise AuthServiceError("too_many_attempts", "Повторите попытку позже.", 429)
+        session.execute(
+            delete(AuthPreSession).where(
+                AuthPreSession.ip_key == ip_key,
+                AuthPreSession.expires_at <= now,
+            )
+        )
+        count = (
+            session.scalar(
+                select(func.count())
+                .select_from(AuthPreSession)
+                .where(
+                    AuthPreSession.ip_key == ip_key,
+                )
+            )
+            or 0
+        )
+        if count >= self.settings.pre_session_max_per_ip:
+            raise AuthServiceError("too_many_attempts", "Повторите попытку позже.", 429)
+        raw = secrets.token_bytes(32)
         csrf = secrets.token_bytes(self.settings.csrf_token_bytes)
         session.add(
             AuthPreSession(
@@ -135,13 +158,15 @@ class AuthService:
                 csrf_token_hash=token_hash(csrf),
                 created_at=now,
                 expires_at=now + timedelta(seconds=self.settings.pre_session_ttl_seconds),
-                ip_key=self._scope_hash("ip", normalize_ip(ip)),
+                ip_key=ip_key,
             )
         )
         session.flush()
         return token_text(raw), token_text(csrf)
 
-    def _pre_session(self, session: Session, raw: str, csrf: str, now: datetime) -> AuthPreSession:
+    def _pre_session(
+        self, session: Session, raw: str, csrf: str, ip: str, now: datetime
+    ) -> AuthPreSession:
         token = token_bytes(raw)
         csrf_bytes = token_bytes(csrf)
         if token is None or csrf_bytes is None:
@@ -154,6 +179,7 @@ class AuthService:
         if (
             row is None
             or row.expires_at <= now
+            or not hmac.compare_digest(row.ip_key, self._scope_hash("ip", ip))
             or not hmac.compare_digest(row.csrf_token_hash, token_hash(csrf_bytes))
         ):
             raise AuthServiceError("csrf_failed", "Обновите страницу и повторите действие.", 403)
@@ -173,23 +199,41 @@ class AuthService:
         now = self._now()
         if not pre_token or not csrf:
             raise AuthServiceError("csrf_failed", "Обновите страницу и повторите действие.", 403)
-        pre = self._pre_session(session, pre_token, csrf, now)
         canonical = login.lower() if login.isascii() else login.casefold()
         ip_value = normalize_ip(ip)
-        account = self._throttle(session, "account", canonical, now)
         address = self._throttle(session, "ip", ip_value, now)
+        pre = self._pre_session(session, pre_token, csrf, ip_value, now)
+        if self._is_locked(address, now):
+            write_auth_event(
+                session, "login.failure", "locked", ip_address=ip_value, user_agent=agent
+            )
+            raise AuthServiceError("too_many_attempts", "Повторите попытку позже.", 429)
+        account = self._throttle(session, "account", canonical, now)
         user = (
             session.scalar(select(User).where(User.login == canonical).with_for_update())
             if login.isascii()
             else None
         )
-        verification = self.passwords.verify_and_rehash(
-            password, user.password_hash if user else None
+        blocked = self._is_locked(account, now)
+        eligible = bool(
+            user
+            and user.is_active
+            and not blocked
+            and (
+                not user.must_change_password
+                or (
+                    user.temporary_password_expires_at is not None
+                    and user.temporary_password_expires_at > now
+                )
+            )
         )
-        blocked = self._is_locked(account, now) or self._is_locked(address, now)
-        valid = bool(user and user.is_active and verification.verified and not blocked)
+        verification = self.passwords.verify_and_rehash(
+            password, user.password_hash if eligible else None
+        )
+        valid = eligible and verification.verified
         if not valid:
-            account_locked, ip_locked = self._failure(session, canonical, ip_value, now)
+            account_locked = self._failure(account, self.settings.login_account_max_attempts, now)
+            ip_locked = self._failure(address, self.settings.login_ip_max_attempts, now)
             outcome = (
                 "locked"
                 if blocked or account_locked or ip_locked
@@ -198,10 +242,18 @@ class AuthService:
                 )
             )
             if account_locked and user is not None:
+                session.execute(
+                    update(UserSession)
+                    .where(
+                        UserSession.user_id == user.id,
+                        UserSession.revoked_at.is_(None),
+                    )
+                    .values(revoked_at=now, revoke_reason="account.locked")
+                )
                 write_auth_event(
                     session,
                     "account.locked",
-                    "locked",
+                    "success",
                     actor_user_id=user.id,
                     object_id=user.id,
                     ip_address=ip_value,
@@ -221,7 +273,21 @@ class AuthService:
         account.locked_until = None
         if verification.replacement_hash is not None:
             user.password_hash = verification.replacement_hash
-            user.password_changed_at = now
+        active_sessions = session.scalars(
+            select(UserSession)
+            .where(
+                UserSession.user_id == user.id,
+                UserSession.revoked_at.is_(None),
+                UserSession.idle_expires_at > now,
+                UserSession.absolute_expires_at > now,
+            )
+            .order_by(UserSession.created_at, UserSession.id)
+        ).all()
+        for old in active_sessions[
+            : max(0, len(active_sessions) - self.settings.session_max_per_user + 1)
+        ]:
+            old.revoked_at = now
+            old.revoke_reason = "session.limit"
         raw = secrets.token_bytes(32)
         csrf_raw = secrets.token_bytes(self.settings.csrf_token_bytes)
         absolute = now + timedelta(seconds=self.settings.session_absolute_seconds)
@@ -260,17 +326,28 @@ class AuthService:
         if raw_bytes is None:
             raise AuthServiceError("unauthorized", UNAUTHORIZED, 401)
         now = self._now()
+        hashed = token_hash(raw_bytes)
+        user_id = session.scalar(
+            select(UserSession.user_id).where(UserSession.token_hash == hashed)
+        )
+        if user_id is None:
+            raise AuthServiceError("unauthorized", UNAUTHORIZED, 401)
+        user = session.scalar(select(User).where(User.id == user_id).with_for_update())
         item = session.scalar(
-            select(UserSession)
-            .where(UserSession.token_hash == token_hash(raw_bytes))
-            .with_for_update()
+            select(UserSession).where(UserSession.token_hash == hashed).with_for_update()
         )
         if item is None:
             raise AuthServiceError("unauthorized", UNAUTHORIZED, 401)
-        user = session.get(User, item.user_id)
         expired = (
             user is None
             or not user.is_active
+            or (
+                user.must_change_password
+                and (
+                    user.temporary_password_expires_at is None
+                    or user.temporary_password_expires_at <= now
+                )
+            )
             or item.revoked_at is not None
             or item.absolute_expires_at <= now
             or item.idle_expires_at <= now

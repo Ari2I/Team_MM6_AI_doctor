@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import AuthSettings, get_auth_settings
-from app.db.session import SessionLocal
-from app.models import AuthPreSession, User, UserRole, UserSession
+from app.models import User, UserRole, UserSession
 from app.services.audit import write_auth_event
 from app.services.auth import (
     AuthService,
@@ -70,11 +69,21 @@ def _auth_mode_dependency(
 router = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(_auth_mode_dependency)])
 
 
+@lru_cache(maxsize=1)
+def _cached_service() -> AuthService:
+    settings = get_auth_settings()
+    return AuthService(settings, PasswordService(settings))
+
+
 def _service(settings: AuthSettings) -> AuthService:
+    if settings is get_auth_settings():
+        return _cached_service()
     return AuthService(settings, PasswordService(settings))
 
 
 def get_db() -> Generator[Session, None, None]:
+    from app.db.session import SessionLocal
+
     session = SessionLocal()
     try:
         yield session
@@ -222,20 +231,12 @@ def csrf(
             return {"csrf_token": csrf_token}
         except AuthServiceError:
             session.rollback()
-    count = (
-        session.scalar(
-            select(func.count())
-            .select_from(AuthPreSession)
-            .where(
-                AuthPreSession.ip_key == service._scope_hash("ip", ip),
-                AuthPreSession.expires_at > service._now(),
-            )
-        )
-        or 0
-    )
-    if count >= settings.pre_session_max_per_ip:
-        return auth_error(AuthServiceError("too_many_attempts", "Повторите попытку позже.", 429))
-    token, csrf_token = service.create_pre_session(session, ip)
+    try:
+        token, csrf_token = service.create_pre_session(session, ip)
+        session.commit()
+    except AuthServiceError as error:
+        session.commit()
+        return auth_error(error)
     response.set_cookie(
         "vrach-pre-session",
         token,
