@@ -18,6 +18,7 @@ ConditionField = Literal[
     "stage",
     "course",
     "complications",
+    "sex",
     "allergy",
     "test",
     "prior_therapy",
@@ -37,6 +38,7 @@ _AGE_GROUPS = {"дети": "child", "взрослые": "adult", "child": "child
 # Only compare unequal string labels inside a closed, structured vocabulary.
 _LABELS = {
     "stage": {"i", "ii", "iii", "iv"},
+    "sex": {"male", "female"},
     "severity": {"лёгкая", "средняя", "тяжёлая"},
     "course": {"acute", "chronic"},
     "test": {"negative", "positive"},

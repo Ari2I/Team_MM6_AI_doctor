@@ -12,16 +12,15 @@ from functools import lru_cache
 from llm_rag.evidence_snapshot import EvidenceDocument, EvidenceSnapshot
 from llm_rag.ml2.classifier import ClassificationStatus
 from llm_rag.ml2.evidence_selection import EvidenceContextLimit
-from llm_rag.ml2.registry import RegistryIndex
+from llm_rag.ml2.registry import RegistryIndex, inn_key
 from .application import MESSAGES, catalog, choose, facts
 from .applicability import review_conditions
 from .diagnosis import coding_aliases, match_title
-from .diagnosis_context import parse_diagnosis
-from .diagnosis_review import review_candidate
+from .structured_title import resolve_scope
 from .database import ClinicalIndex
 from .dense import Dense
 from .indexer import PARSER_VERSION
-from .pro import evaluate, select_packets
+from .pro import evaluate
 from .retriever import retrieve
 from .sync import current
 
@@ -137,20 +136,21 @@ def prepare_snapshot(
                     else "NEEDS_REVIEW"
                 )
                 continue
-            title = match_title(d, e, aliases) or match_title(d, e, local_names(e.key))
-            manual = not title
-            if manual:
-                names = (*aliases, *local_names(e.key))
-                parsed = parse_diagnosis(d, e, names)
-                if not parsed and not review_candidate(d, e, names):
-                    actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
-                    issues[key] = "DIAGNOSIS_MISMATCH"
-                    continue
-                title = parsed.title if parsed else e.title
-            else:
+            names = (*aliases, *local_names(e.key)) if d.name != e.title else ()
+            scope = resolve_scope(d, e, names)
+            if scope is None:
+                actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
+                issues[key] = "DIAGNOSIS_MISMATCH"
+                continue
+            title = scope.title
+            if not scope.manual:
                 titles.add(title)
             inn = index.resolve(p.name, p.dosage or "").mnn
             if not inn or "+" in inn or "/" in inn:
+                continue
+            if p.inn and inn_key(p.inn) != inn_key(inn):
+                issues[key] = "NEEDS_REVIEW"
+                actions[key] = "МНН заявки расходится с результатом разрешения по ГРЛС."
                 continue
             local = facts(d)
             identity = e.key, inn, d.name, d.icd10, d.recommendation_edition, tuple(sorted(local.items()))
@@ -174,7 +174,7 @@ def prepare_snapshot(
                     "NO_MENTION",
                 ):
                     raise ValueError("Invalid retrieval")
-                result, packets = select_packets(result, title, local, manual=manual)
+                result, packets = scope.prepare(result, local)
                 required = {"icd10": d.icd10}
                 if d.recommendation_edition:
                     required["recommendation_edition"] = e.key

@@ -9,13 +9,12 @@ import re
 
 from llm_rag.integration_excel import read_integration_card
 from llm_rag.ml2.official import parse_passport_codes, POPULATIONS
-from llm_rag.ml2.registry import RegistryIndex, RegistrySnapshot
+from llm_rag.ml2.registry import RegistryIndex, RegistrySnapshot, inn_key
 from .engines import LivePro, local_extract
 from .indexer import prepare
-from .diagnosis import coding_aliases, match_title
-from .diagnosis_context import parse_diagnosis
-from .diagnosis_review import review_candidate
-from .pro import evaluate, select_packets
+from .diagnosis import coding_aliases
+from .structured_title import resolve_scope
+from .pro import evaluate
 from .applicability import review_conditions
 from .retriever import retrieve
 
@@ -206,6 +205,8 @@ class Application:
             return stop(row, "INN_UNRESOLVED")
         if "+" in resolved.mnn or "/" in resolved.mnn:
             return stop(row, "MULTI_INGREDIENT")
+        if item.inn and inn_key(item.inn) != inn_key(resolved.mnn):
+            return stop(row, "NEEDS_REVIEW", "МНН заявки расходится с результатом разрешения по ГРЛС.")
         edition, issue = choose(diagnosis, self.editions)
         if edition:
             row.update(
@@ -218,17 +219,14 @@ class Application:
             if not prepared["eligible"]:
                 return stop(row, "SOURCE_ERROR")
             self.ready.add(edition.key)
-        manual = False
-        if not match_title(diagnosis, edition):
+        aliases = ()
+        if diagnosis.name != edition.title:
             aliases = tuple(coding_aliases(self.index.blocks(edition.key), edition))
-            if not match_title(diagnosis, edition, aliases):
-                if not parse_diagnosis(diagnosis, edition, aliases) and not review_candidate(
-                    diagnosis, edition, aliases
-                ):
-                    return stop(row, "DIAGNOSIS_MISMATCH")
-                manual = True
+        scope = resolve_scope(diagnosis, edition, aliases)
+        if scope is None:
+            return stop(row, "DIAGNOSIS_MISMATCH")
         embedder = self.embedder
-        if manual:
+        if scope.manual:
             retrieval = retrieve(self.index, edition.key, resolved.mnn, extra=0)
         elif self.vector_cfg is not None:
             from .vectors import public_encoder
@@ -262,7 +260,7 @@ class Application:
             fingerprint=retrieval.fingerprint,
         )
         local = facts(diagnosis)
-        retrieval, packets = select_packets(retrieval, edition.title, local, self.max_packets, manual=manual)
+        retrieval, packets = scope.prepare(retrieval, local, self.max_packets)
         row.update(packets=len(packets), deferred=list(retrieval.deferred), aliases=dict(retrieval.aliases))
         row["candidates"] = [
             dict(

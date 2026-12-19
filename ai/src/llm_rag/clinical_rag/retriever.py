@@ -88,6 +88,10 @@ class Retrieval:
     review_only: bool = False
     headings: tuple[tuple[int, tuple[int, ...]], ...] = ()
     table_proofs: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    # Local-only facts. A newly resolved title requires independent proof
+    # of the indication before any automatic category can be returned.
+    diagnosis_facts: tuple[tuple[str, str], ...] | None = None
+    require_direct_proof: bool = False
 
 
 def _neighbours(block, by_id, headings):

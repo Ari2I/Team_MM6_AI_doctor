@@ -267,6 +267,10 @@ def evaluate(
         except InvalidModelResponse:
             return stop(ClassificationStatus.INVALID_RESPONSE, "Ответ не прошёл проверку цитат и схемы.")
     merged = merge_claims(request, claims, [])
+    if result.require_direct_proof or result.diagnosis_facts is not None:
+        from ..clinical_decision.direct import adjudicate
+
+        merged = adjudicate(request, result, claims, merged)
     if diagnostics:
         # The integration bridge uses a closed external schema. The standalone
         # report also records why the role passed or failed, independently of facts.

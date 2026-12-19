@@ -523,7 +523,8 @@ def _analyze_request(
                 inp.ml2_status = "NEEDS_REVIEW"
                 inp.classification_reason = "Сверьте форму препарата и подтверждение цитат в снимке КР."
             explanation = explain_pair(inp, evidence)
-            if structured and (not proposal or reviewed is not None) and inp.classification_reason:
+            direct = managed and prepared is not None and prepared[0].require_direct_proof
+            if structured and (not proposal or reviewed is not None or direct) and inp.classification_reason:
                 explanation.comment += " " + inp.classification_reason
             reasons = {
                 "INN_UNRESOLVED": "INN_UNRESOLVED",

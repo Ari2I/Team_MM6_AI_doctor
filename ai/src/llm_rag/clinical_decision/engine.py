@@ -96,7 +96,12 @@ def decide(item: ReviewSet, facts: Mapping[str, str]) -> Decision:
     """Decide one already matched subject. Only final, applicable roles produce a letter."""
     if not item.complete:
         return Decision(Status.NEEDS_REVIEW, "Разбор оснований и ограничений для этой пары не завершён.", ())
-    findings = tuple(_check(s, facts) for s in sorted(item.statements, key=lambda s: s.id))
+    return decide_statements(item.statements, facts)
+
+
+def decide_statements(statements: tuple[Statement, ...], facts: Mapping[str, str]) -> Decision:
+    """Common policy after the caller has checked source scope and competing claims."""
+    findings = tuple(_check(s, facts) for s in sorted(statements, key=lambda s: s.id))
     candidates = [f for f in findings if f.role in LETTERS]
     active = [f for f in candidates if f.applicability.status != "NOT_MET"]
     restrictions = [
