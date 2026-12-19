@@ -60,8 +60,6 @@ docker compose exec -T -e RUN_POSTGRES_TESTS=1 api sh -lc \
 считывается терминалом, не попадает в аргументы или историю shell.
 
 ```sh
-read -r -s AUTH_PASSWORD
-printf '\n'
 export AUTH_MODE=accounts
 export AUTH_LOGIN_KEY_HASH_SECRET='локальный секрет минимум 32 байта'
 export AUTH_TRUSTED_ORIGINS='["http://localhost"]'
@@ -87,16 +85,15 @@ docker compose exec -it \
 docker compose exec -it api sh
 COOKIE_JAR="$(mktemp)"
 chmod 600 "$COOKIE_JAR"
-read -r -s LOGIN_PASSWORD
-printf '\n'
+LOGIN_PASSWORD="$(python3 -c 'from getpass import getpass; print(getpass("Пароль: "))')"
 CSRF_JSON="$(curl --silent --show-error --cookie-jar "$COOKIE_JAR" \
   -H 'Origin: http://localhost' http://127.0.0.1:8000/auth/csrf)"
 CSRF_TOKEN="$(printf '%s' "$CSRF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
 LOGIN_JSON="$(printf '%s' "$LOGIN_PASSWORD" | python3 -c \
   'import json,sys; print(json.dumps({"login":"admin","password":sys.stdin.read()}))')"
-curl --silent --show-error --cookie "$COOKIE_JAR" --cookie-jar "$COOKIE_JAR" \
+printf '%s' "$LOGIN_JSON" | curl --silent --show-error --cookie "$COOKIE_JAR" --cookie-jar "$COOKIE_JAR" \
   -H 'Origin: http://localhost' -H "X-CSRF-Token: $CSRF_TOKEN" \
-  -H 'Content-Type: application/json' --data "$LOGIN_JSON" \
+  -H 'Content-Type: application/json' --data-binary @- \
   http://127.0.0.1:8000/auth/login
 curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8000/auth/me
 ME_JSON="$(curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8000/auth/me)"
@@ -105,7 +102,7 @@ curl --silent --show-error --include --cookie "$COOKIE_JAR" \
   -H 'Origin: http://localhost' -H "X-CSRF-Token: $ME_CSRF" \
   -X POST http://127.0.0.1:8000/auth/logout
 rm -f "$COOKIE_JAR"
-unset LOGIN_PASSWORD AUTH_LOGIN_KEY_HASH_SECRET AUTH_TRUSTED_ORIGINS
+unset LOGIN_PASSWORD LOGIN_JSON AUTH_LOGIN_KEY_HASH_SECRET AUTH_TRUSTED_ORIGINS
 exit
 ```
 
