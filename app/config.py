@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -12,7 +13,7 @@ DISCLAIMER = "Результат анализа носит рекомендат�
 
 
 class AuthSettings(BaseSettings):
-    """A1: явные настройки, только environment; создание не включает HTTP auth."""
+    """Настройки локальных аккаунтов из окружения процесса."""
 
     model_config = SettingsConfigDict(env_prefix="AUTH_", extra="ignore", hide_input_in_errors=True)
 
@@ -49,6 +50,20 @@ class AuthSettings(BaseSettings):
     cookie_secure: bool = True
     dev_allow_insecure_cookie: bool = False
     security_headers_profile: Literal["development", "production"] = "development"
+    cookie_name: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    cookie_samesite: Literal["strict"] = "strict"
+    cookie_path: Literal["/"] = "/"
+    csrf_token_bytes: int = Field(default=32, ge=32, le=64)
+    csrf_header_name: Literal["X-CSRF-Token"] = "X-CSRF-Token"
+    trusted_origins: tuple[str, ...] = ()
+    login_key_hash_secret: SecretStr | None = None
+    pre_session_max_per_ip: int = Field(default=10, gt=0)
+
+    @property
+    def session_cookie_name(self) -> str:
+        return self.cookie_name or (
+            "__Host-vrach-session" if self.cookie_secure else "vrach-session"
+        )
 
     @model_validator(mode="after")
     def validate_auth_profile(self) -> "AuthSettings":
@@ -60,6 +75,30 @@ class AuthSettings(BaseSettings):
             raise ValueError("Тестовый профиль хеширования запрещён в режиме accounts.")
         if not self.cookie_secure and not self.dev_allow_insecure_cookie:
             raise ValueError("Cookie без Secure допустима только в явном режиме разработки.")
+        if self.session_cookie_name.startswith("__Host-") and not self.cookie_secure:
+            raise ValueError("Cookie __Host- требует Secure.")
+        if self.mode == "accounts":
+            if (
+                self.login_key_hash_secret is None
+                or len(self.login_key_hash_secret.get_secret_value().encode()) < 32
+            ):
+                raise ValueError("AUTH_LOGIN_KEY_HASH_SECRET должен содержать минимум 32 байта.")
+            if not self.trusted_origins:
+                raise ValueError("Необходимо задать AUTH_TRUSTED_ORIGINS.")
+        for origin in self.trusted_origins:
+            parsed = urlsplit(origin)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+                or origin != f"{parsed.scheme}://{parsed.netloc}"
+                or (self.security_headers_profile == "production" and parsed.scheme != "https")
+            ):
+                raise ValueError("Недопустимый AUTH_TRUSTED_ORIGINS.")
         if self.security_headers_profile == "production" and (
             not self.cookie_secure
             or self.dev_allow_insecure_cookie
@@ -95,6 +134,11 @@ class AccessSettings(BaseSettings):
 
 def get_access_settings() -> AccessSettings:
     return AccessSettings()
+
+
+@lru_cache
+def get_auth_settings() -> AuthSettings:
+    return AuthSettings()
 
 
 # TODO: уточнить у аналитика названия категорий для отображения.
