@@ -52,8 +52,8 @@ docker compose build api
 docker compose up -d db api
 docker compose exec -T api alembic upgrade head
 docker compose exec -T -e RUN_POSTGRES_TESTS=1 api sh -lc \
-  'env -u DOCS_ENABLED -u LIST_ENDPOINT_ENABLED -u ENABLE_API_DOCS -u ENABLE_APPLICATION_LIST \
-  pytest -q --tb=short'
+  'env -u DOCS_ENABLED -u LIST_ENDPOINT_ENABLED -u ENABLE_API_DOCS \
+  ENABLE_APPLICATION_LIST=true pytest -q --tb=short'
 ```
 
 Для ручного сценария передайте настройки через `docker compose exec -e`. Пароль

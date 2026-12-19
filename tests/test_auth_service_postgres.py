@@ -92,7 +92,7 @@ def test_unknown_and_wrong_password_have_same_public_error_and_lock_expires(
                 agent="synthetic-agent",
             )
         assert error.value.code == "invalid_credentials"
-    for _ in range(auth_service.settings.login_account_max_attempts - 2):
+    for _ in range(auth_service.settings.login_account_max_attempts - 1):
         pre, csrf = pre_login(auth_session, auth_service)
         with pytest.raises(AuthServiceError) as error:
             auth_service.login(
