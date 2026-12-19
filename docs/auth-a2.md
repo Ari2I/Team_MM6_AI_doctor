@@ -79,31 +79,62 @@ docker compose exec -it \
   api python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --no-proxy-headers
 ```
 
-В другом терминале откройте shell внутри API-контейнера. После пересборки образа
-в нём доступен `curl`. Cookie сохраняется во временном файле, пароль вводится
-через `getpass` и не передаётся аргументом команды.
+В другом терминале выполните следующие две команды. После пересборки образа
+в нём доступен `curl`. Python управляет последовательностью запросов и хранит
+cookies и CSRF во временном каталоге с закрытыми правами. Пароль вводится через
+`getpass` и передаётся curl через stdin. На экран выводятся только HTTP-статусы.
 
 ```sh
 docker compose exec -it api sh
-COOKIE_JAR="$(mktemp)"
-chmod 600 "$COOKIE_JAR"
-CSRF_JSON="$(curl --silent --show-error --cookie-jar "$COOKIE_JAR" \
-  -H 'Origin: http://localhost' http://127.0.0.1:8001/auth/csrf)"
-CSRF_TOKEN="$(printf '%s' "$CSRF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
-LOGIN_JSON="$(python3 -c \
-  'from getpass import getpass; import json; print(json.dumps({"login":input("Логин: "),"password":getpass("Пароль: ")}))')"
-printf '%s' "$LOGIN_JSON" | curl --silent --show-error --cookie "$COOKIE_JAR" --cookie-jar "$COOKIE_JAR" \
-  -H 'Origin: http://localhost' -H "X-CSRF-Token: $CSRF_TOKEN" \
-  -H 'Content-Type: application/json' --data-binary @- \
-  http://127.0.0.1:8001/auth/login
-curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8001/auth/me
-ME_JSON="$(curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8001/auth/me)"
-ME_CSRF="$(printf '%s' "$ME_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
-curl --silent --show-error --include --cookie "$COOKIE_JAR" \
-  -H 'Origin: http://localhost' -H "X-CSRF-Token: $ME_CSRF" \
-  -X POST http://127.0.0.1:8001/auth/logout
-rm -f "$COOKIE_JAR"
-unset LOGIN_JSON AUTH_LOGIN_KEY_HASH_SECRET AUTH_TRUSTED_ORIGINS
+python3 -c '
+import json
+import subprocess
+from getpass import getpass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory(prefix="auth-check-") as directory:
+    root = Path(directory)
+    cookie = root / "cookies.txt"
+    cookie.touch(mode=0o600)
+    body = root / "response.json"
+    headers = root / "headers.txt"
+
+    def request(method, path, expected, *, csrf=None, payload=None):
+        headers.write_text("Origin: http://localhost\n", encoding="utf-8")
+        with headers.open("a", encoding="utf-8") as stream:
+            if csrf is not None:
+                stream.write("X-CSRF-Token: " + csrf + "\n")
+            if payload is not None:
+                stream.write("Content-Type: application/json\n")
+        command = [
+            "curl", "--silent", "--show-error", "--max-time", "15",
+            "--noproxy", "*", "--cookie", str(cookie),
+            "--cookie-jar", str(cookie), "--header", "@" + str(headers),
+            "--request", method, "--output", str(body),
+            "--write-out", "%{http_code}", "http://127.0.0.1:8001" + path,
+        ]
+        data = None
+        if payload is not None:
+            command += ["--data-binary", "@-"]
+            data = json.dumps(payload).encode()
+        result = subprocess.run(command, input=data, capture_output=True)
+        if result.returncode:
+            raise SystemExit("curl: ошибка соединения, код " + str(result.returncode))
+        status = int(result.stdout)
+        print(method, path, status)
+        if status != expected:
+            raise SystemExit("Ожидался статус " + str(expected))
+        return json.loads(body.read_bytes()) if status == 200 else None
+
+    csrf = request("GET", "/auth/csrf", 200)["csrf_token"]
+    login = input("Логин: ")
+    request("POST", "/auth/login", 200, csrf=csrf,
+            payload={"login": login, "password": getpass("Пароль: ")})
+    csrf = request("GET", "/auth/me", 200)["csrf_token"]
+    request("POST", "/auth/logout", 204, csrf=csrf)
+    request("GET", "/auth/me", 401)
+'
 exit
 ```
 
