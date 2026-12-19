@@ -319,7 +319,10 @@ def test_managed_facade(managed):
     assert not calls and all("SOURCE_ERROR" in pair.reasons for pair in result.pairs)
 
 
-@pytest.mark.parametrize("name", ["Рецидивирующая мигрень", "Мигрень; бронхита нет"])
+@pytest.mark.parametrize("name", [
+    "Рецидивирующая мигрень", "Мигрень; бронхита нет",
+    "Мигрень, жалобы усиливаются к вечеру", "Тяжёлая эпизодическая мигрень с головокружением",
+])
 def test_local_qualifiers_only_prepare_manual_review(managed, name):
     from llm_rag.integration import analyze_request
 

@@ -5,7 +5,7 @@ from hashlib import sha256
 import pytest
 from openpyxl import Workbook
 
-from llm_rag.clinical_decision import Catalog, analyze_reviewed
+from llm_rag.clinical_decision import Catalog, analyze_reviewed, read_reviewed_card
 from llm_rag.clinical_rag.application import facts
 from llm_rag.clinical_rag.database import ClinicalIndex
 from llm_rag.clinical_rag.indexer import PARSER_VERSION
@@ -46,7 +46,9 @@ def claim(
     }
 
 
-def run_workflow(tmp_path, purchases, *, age=30, form="", dosage=None, declared=None):
+def run_workflow(
+    tmp_path, purchases, *, age=30, form="", dosage=None, declared=None, stage=None, purposes=None
+):
     workbook = Workbook()
     workbook.remove(workbook.active)
     rows = {
@@ -60,10 +62,20 @@ def run_workflow(tmp_path, purchases, *, age=30, form="", dosage=None, declared=
         sheet.append(HEADERS[name])
         for row in sheet_rows:
             sheet.append(row)
+    if stage is not None:
+        workbook["Диагнозы"]["E1"] = "Стадия"
+        workbook["Диагнозы"]["E2"] = stage
+    if purposes is not None:
+        workbook["Связи"]["C1"] = "Цель назначения"
+        for i, purpose in enumerate(purposes, 2):
+            workbook["Связи"][f"C{i}"] = purpose
     path = tmp_path / "fictional.xlsx"
     workbook.save(path)
     workbook.close()
-    request = read_integration_card(path)
+    if stage is not None or purposes is not None:
+        request, local_facts = read_reviewed_card(path)
+    else:
+        request, local_facts = read_integration_card(path), None
 
     if declared:
         request.purchases[0].inn = declared
@@ -148,7 +160,9 @@ def run_workflow(tmp_path, purchases, *, age=30, form="", dosage=None, declared=
             "sets": sets,
         }
     )
-    result = analyze_reviewed(request, registry=registry, evidence=evidence, catalog=catalog)
+    result = analyze_reviewed(
+        request, registry=registry, evidence=evidence, catalog=catalog, local_facts=local_facts
+    )
     assert result.usage.calls == 0
     assert not result.unprocessed_pairs
     assert type(result).model_validate(result.model_dump()) == result
@@ -223,6 +237,7 @@ def test_review_when_category_cannot_be_assigned(tmp_path, statements, age, reas
     assert result.pairs[0].reasons == [reason]
     if reason == "NEEDS_CONTEXT":
         assert result.pairs[0].explanation.missing_context == ["age"]
+        assert "возраст в годах" in result.pairs[0].explanation.comment
 
 
 def test_explicit_mnn_conflict_cannot_be_overridden_by_the_review(tmp_path):
@@ -253,3 +268,32 @@ def test_matching_age_in_alternative_does_not_require_more_facts(tmp_path):
     assert pair.decision.proposed_category == "А"
     assert not pair.explanation.missing_context
     assert [(c.status, c.source_cell) for c in pair.pro_grounds[0].conditions] == [("MET", "Диагнозы!D2")]
+
+
+@pytest.mark.parametrize(
+    ("stage", "status", "letter"), [(2, "MET", "А"), ("III", "NOT_MET", None), (None, "UNKNOWN", None)]
+)
+def test_stage_from_diagnosis_sheet(tmp_path, stage, status, letter):
+    statement = claim(
+        "Моделин",
+        conditions=[[{"field": "stage", "value": "II", "evidence": 0}]],
+        quote=f"При II стадии Моделин рекомендуется {TREATMENT}.",
+    )
+    pair = run_workflow(tmp_path, [("Моделин", [statement])], stage=stage).pairs[0]
+    assert pair.decision.proposed_category == letter
+    (check,) = pair.pro_grounds[0].conditions
+    assert check.status == status
+    assert check.source_cell == ("Диагнозы!E2" if stage is not None else None)
+
+
+def test_purpose_separates_roles_without_crossing_purchase_boundaries(tmp_path):
+    purchases = [
+        (inn, [claim(inn), claim(inn, goal=RELIEF, intent="symptom_relief")])
+        for inn in ("Моделин", "Макетин", "Эталонин")
+    ]
+    result = run_workflow(tmp_path, purchases, purposes=["купирование симптомов", "disease_treatment", None])
+    assert [p.decision.proposed_category for p in result.pairs] == ["Б", "А", None]
+    assert result.pairs[2].reasons == ["CATEGORY_CONFLICT"]
+    for row, pair in enumerate(result.pairs[:2], 2):
+        (check,) = pair.pro_grounds[0].conditions
+        assert (check.status, check.source_cell) == ("MET", f"Связи!C{row}")

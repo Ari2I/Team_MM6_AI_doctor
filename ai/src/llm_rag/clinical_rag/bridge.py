@@ -17,6 +17,7 @@ from .application import MESSAGES, catalog, choose, facts
 from .applicability import review_conditions
 from .diagnosis import coding_aliases, match_title
 from .diagnosis_context import parse_diagnosis
+from .diagnosis_review import review_candidate
 from .database import ClinicalIndex
 from .dense import Dense
 from .indexer import PARSER_VERSION
@@ -139,12 +140,13 @@ def prepare_snapshot(
             title = match_title(d, e, aliases) or match_title(d, e, local_names(e.key))
             manual = not title
             if manual:
-                parsed = parse_diagnosis(d, e, (*aliases, *local_names(e.key)))
-                if not parsed:
+                names = (*aliases, *local_names(e.key))
+                parsed = parse_diagnosis(d, e, names)
+                if not parsed and not review_candidate(d, e, names):
                     actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
                     issues[key] = "DIAGNOSIS_MISMATCH"
                     continue
-                title = parsed.title
+                title = parsed.title if parsed else e.title
             else:
                 titles.add(title)
             inn = index.resolve(p.name, p.dosage or "").mnn

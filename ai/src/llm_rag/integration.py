@@ -10,7 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
-    from llm_rag.clinical_decision import Catalog
+    from llm_rag.clinical_decision import Catalog, LocalFacts
 
 from llm_rag.contracts import RetrievalInfo
 from llm_rag.corpus import Corpus, normalize
@@ -51,6 +51,7 @@ class IntegrationResources:
     source_actions: dict | None = None
     vector_metadata: object | None = None
     reviewed_catalog: "Catalog | None" = None
+    reviewed_facts: "LocalFacts | None" = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,10 @@ def _run(
     """Открыть и закрыть клиент в границах одной заявки."""
     options = options or IntegrationOptions()
     request = IntegrationRequest.model_validate(request.model_dump())
+    if resources.reviewed_facts is not None:
+        if resources.reviewed_catalog is None:
+            raise ValueError("Дополнительные факты доступны только для локального разбора.")
+        resources.reviewed_facts.check_request(request)
     if resources.reviewed_catalog is not None and (
         resources.provider_factory is not None or resources.embedding_factory is not None
         or resources.prepared_pairs is not None
@@ -371,6 +376,10 @@ def _analyze_request(
                     if fact is not None:
                         context[field] = fact
                 context.update({f"source.{k}": v for k, v in diagnosis.conditions.source_cells.items()})
+                if reviewed is not None and "source.age" in context:
+                    context.setdefault("source.age_group", context["source.age"])
+                if resources.reviewed_facts is not None:
+                    context.update(resources.reviewed_facts.for_pair(link.item_id, link.diagnosis_id))
 
             if issue == "SOURCE_ERROR":
                 raise OSError("Не удалось проверить КР.")

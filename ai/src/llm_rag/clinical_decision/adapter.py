@@ -51,6 +51,21 @@ def _checks(finding, citations):
     yield from checks
 
 
+def _reason(decision):
+    """State the specific next check in the shared JSON and HTML explanation."""
+    if decision.missing:
+        fields = ", ".join(_FIELDS[key].lower() for key in decision.missing)
+        return f"{decision.reason} Требуются сведения по полям «{fields}»."
+    if decision.status == Status.NEEDS_REVIEW:
+        for finding in decision.findings:
+            for check in finding.applicability.checks:
+                if check["status"] == "NOT_MET" and check["field"] == "purpose":
+                    source = check["source_cell"]
+                    location = f" в ячейке {source}" if source else ""
+                    return f"{decision.reason} Сверьте цель назначения{location} с целью в цитате."
+    return decision.reason
+
+
 class ReviewedIndex:
     def __init__(self, catalog: Catalog, snapshot: EvidenceSnapshot):
         self.catalog = Catalog.model_validate(catalog.model_dump())
@@ -123,6 +138,7 @@ class ReviewedIndex:
             )
 
         decision = decide(group, context)
+        reason = _reason(decision)
         grounds = []
         used = {}
         for finding in decision.findings:
@@ -139,7 +155,7 @@ class ReviewedIndex:
                     action=s.action,
                     purpose=s.goal.text if s.goal else "",
                     model_category=None,
-                    explanation=decision.reason,
+                    explanation=reason,
                     grounded=True,
                     target_ref=None,
                     conditions=list(_checks(finding, citations)),
@@ -148,7 +164,7 @@ class ReviewedIndex:
             )
         return finish(
             decision.status,
-            decision.reason,
+            reason,
             assessment=decision.role,
             proposed_category=decision.category,
             missing_context=decision.missing,

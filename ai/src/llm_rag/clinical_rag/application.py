@@ -14,6 +14,7 @@ from .engines import LivePro, local_extract
 from .indexer import prepare
 from .diagnosis import coding_aliases, match_title
 from .diagnosis_context import parse_diagnosis
+from .diagnosis_review import review_candidate
 from .pro import evaluate, select_packets
 from .applicability import review_conditions
 from .retriever import retrieve
@@ -221,7 +222,9 @@ class Application:
         if not match_title(diagnosis, edition):
             aliases = tuple(coding_aliases(self.index.blocks(edition.key), edition))
             if not match_title(diagnosis, edition, aliases):
-                if not parse_diagnosis(diagnosis, edition, aliases):
+                if not parse_diagnosis(diagnosis, edition, aliases) and not review_candidate(
+                    diagnosis, edition, aliases
+                ):
                     return stop(row, "DIAGNOSIS_MISMATCH")
                 manual = True
         embedder = self.embedder

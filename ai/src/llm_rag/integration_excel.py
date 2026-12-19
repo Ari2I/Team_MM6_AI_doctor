@@ -82,10 +82,15 @@ def read_integration_bytes(content: bytes) -> IntegrationRequest:
 
 
 def read_integration_workbook(content: bytes) -> IntegrationWorkbook:
+    return _validated_workbook(content)
+
+
+def _validated_workbook(content: bytes, *, extension=None) -> IntegrationWorkbook:
+    """Optional collector is private to the offline reviewer. Keep the public contract strict."""
     if len(content) > 10_000_000:
         raise ValueError("Размер XLSX превышает 10 МБ.")
     try:
-        return _read_content(content)
+        return _read_content(content, extension=extension)
     except (
         BadZipFile, CompressionError, EOFError, InvalidFileException, LookupError,
         NotImplementedError, OverflowError, SyntaxError, TypeError,
@@ -94,7 +99,7 @@ def read_integration_workbook(content: bytes) -> IntegrationWorkbook:
         raise WorkbookReadError("Не удалось прочитать структуру XLSX.") from None
 
 
-def _read_content(content: bytes) -> IntegrationWorkbook:
+def _read_content(content: bytes, *, extension=None) -> IntegrationWorkbook:
     with ZipFile(BytesIO(content)) as archive:
         if sum(info.file_size for info in archive.infolist()) > 100_000_000:
             raise ValueError("Распакованный XLSX превышает 100 МБ.")
@@ -120,13 +125,16 @@ def _read_content(content: bytes) -> IntegrationWorkbook:
                 if any(c.data_type in {"f", "e"} for c in row):
                     raise ValueError("Используйте значения без формул и ошибок Excel.")
                 fields = [cell.value for cell in row]
-                if index == 1 and name == "Диагнозы":
+                if index == 1 and (name == "Диагнозы" or (extension and name in extension.headers)):
+                    allowed = DIAGNOSIS_OPTIONAL_HEADERS if name == "Диагнозы" else ()
+                    if extension:
+                        allowed += tuple(extension.headers.get(name, ()))
                     while fields and fields[-1] is None:
                         fields.pop()
                     optional = fields[len(base_headers):]
                     if (fields[:len(base_headers)] != base_headers
                             or len(set(optional)) != len(optional)
-                            or any(h not in DIAGNOSIS_OPTIONAL_HEADERS for h in optional)):
+                            or any(h not in allowed for h in optional)):
                         raise ValueError("Заголовки XLSX не совпадают с контрактом.")
                     headers = list(fields)
                 if any(value is not None for value in fields[len(headers) :]):
@@ -137,6 +145,8 @@ def _read_content(content: bytes) -> IntegrationWorkbook:
                         raise ValueError("Заголовки XLSX не совпадают с контрактом.")
                 elif any(value is not None for value in fields):
                     values.append(fields)
+                    if extension and name in extension.headers:
+                        extension.collect(name, index, headers, fields)
                     if name == "Покупки":
                         purchase_rows[fields[0]] = index
                     elif name == "Диагнозы":
