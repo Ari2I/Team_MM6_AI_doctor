@@ -56,57 +56,61 @@ docker compose exec -T -e RUN_POSTGRES_TESTS=1 api sh -lc \
   ENABLE_APPLICATION_LIST=true pytest -q --tb=short'
 ```
 
-Для ручного сценария передайте настройки через `docker compose exec -e`. Пароль
-считывается терминалом, не попадает в аргументы или историю shell.
+Для ручного сценария используйте уже созданного администратора. Если его ещё
+нет, выполните `docker compose exec -it api python -m app.scripts.create_admin`.
+
+Основной Compose пока не передаёт AUTH-настройки процессу API. Запустите
+отдельный процесс Uvicorn в API-контейнере на локальном порту 8001. Он получит
+согласованные переменные через `docker compose exec -e`, а работающий API на
+порту 8000 сохранит свой профиль. Используйте синтетическую БД.
 
 ```sh
 export AUTH_MODE=accounts
-export AUTH_LOGIN_KEY_HASH_SECRET='локальный секрет минимум 32 байта'
+export AUTH_LOGIN_KEY_HASH_SECRET="$(python3 -c 'from getpass import getpass; print(getpass("Локальный AUTH-ключ: "))')"
 export AUTH_TRUSTED_ORIGINS='["http://localhost"]'
 export AUTH_COOKIE_SECURE=false
 export AUTH_DEV_ALLOW_INSECURE_COOKIE=true
-docker compose up -d db api
-docker compose exec -T api alembic upgrade head
 docker compose exec -it \
   -e AUTH_MODE \
   -e AUTH_LOGIN_KEY_HASH_SECRET \
   -e AUTH_TRUSTED_ORIGINS \
   -e AUTH_COOKIE_SECURE \
   -e AUTH_DEV_ALLOW_INSECURE_COOKIE \
-  api python -m app.scripts.create_admin
+  api python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --no-proxy-headers
 ```
 
-В текущем A2 frontend/nginx ещё не проксирует `/auth`, поэтому curl выполняется
-внутри API-контейнера по `127.0.0.1:8000`. Cookie сохраняется в временном файле
-с ограниченными правами. Значение пароля передаётся только в stdin
-вспомогательного Python-процесса, а тело запроса не печатается.
+В другом терминале откройте shell внутри API-контейнера. После пересборки образа
+в нём доступен `curl`. Cookie сохраняется во временном файле, пароль вводится
+через `getpass` и не передаётся аргументом команды.
 
 ```sh
 docker compose exec -it api sh
 COOKIE_JAR="$(mktemp)"
 chmod 600 "$COOKIE_JAR"
-LOGIN_PASSWORD="$(python3 -c 'from getpass import getpass; print(getpass("Пароль: "))')"
 CSRF_JSON="$(curl --silent --show-error --cookie-jar "$COOKIE_JAR" \
-  -H 'Origin: http://localhost' http://127.0.0.1:8000/auth/csrf)"
+  -H 'Origin: http://localhost' http://127.0.0.1:8001/auth/csrf)"
 CSRF_TOKEN="$(printf '%s' "$CSRF_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
-LOGIN_JSON="$(printf '%s' "$LOGIN_PASSWORD" | python3 -c \
-  'import json,sys; print(json.dumps({"login":"admin","password":sys.stdin.read()}))')"
+LOGIN_JSON="$(python3 -c \
+  'from getpass import getpass; import json; print(json.dumps({"login":input("Логин: "),"password":getpass("Пароль: ")}))')"
 printf '%s' "$LOGIN_JSON" | curl --silent --show-error --cookie "$COOKIE_JAR" --cookie-jar "$COOKIE_JAR" \
   -H 'Origin: http://localhost' -H "X-CSRF-Token: $CSRF_TOKEN" \
   -H 'Content-Type: application/json' --data-binary @- \
-  http://127.0.0.1:8000/auth/login
-curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8000/auth/me
-ME_JSON="$(curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8000/auth/me)"
+  http://127.0.0.1:8001/auth/login
+curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8001/auth/me
+ME_JSON="$(curl --silent --show-error --cookie "$COOKIE_JAR" http://127.0.0.1:8001/auth/me)"
 ME_CSRF="$(printf '%s' "$ME_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')"
 curl --silent --show-error --include --cookie "$COOKIE_JAR" \
   -H 'Origin: http://localhost' -H "X-CSRF-Token: $ME_CSRF" \
-  -X POST http://127.0.0.1:8000/auth/logout
+  -X POST http://127.0.0.1:8001/auth/logout
 rm -f "$COOKIE_JAR"
-unset LOGIN_PASSWORD LOGIN_JSON AUTH_LOGIN_KEY_HASH_SECRET AUTH_TRUSTED_ORIGINS
+unset LOGIN_JSON AUTH_LOGIN_KEY_HASH_SECRET AUTH_TRUSTED_ORIGINS
 exit
 ```
 
+Ожидаемые статусы `200, 200, 200, 204, 401`. После проверки остановите отдельный
+Uvicorn через Ctrl+C в первом терминале.
+
 Агент Docker не запускал. Локально без Docker проверены `ruff check`,
 `ruff format --check`, полный pytest и HTTP unit-контракт. PostgreSQL-тесты A1/A2,
-реальная миграция, блокировки, upsert, cookie в браузере и ручной curl требуют
+реальная миграция, блокировки, upsert, cookie в браузере и ручная HTTP-проверка требуют
 запуска команд выше.
