@@ -230,7 +230,7 @@ def csrf(
             response.headers["Cache-Control"] = "no-store"
             return {"csrf_token": csrf_token}
         except AuthServiceError:
-            session.rollback()
+            session.commit()
     try:
         token, csrf_token = service.create_pre_session(session, ip)
         session.commit()
