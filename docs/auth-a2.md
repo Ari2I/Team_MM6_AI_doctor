@@ -45,7 +45,8 @@ AUTH_COOKIE_SECURE=false
 AUTH_DEV_ALLOW_INSECURE_COOKIE=true
 ```
 
-Соберите и примените миграции в отдельной синтетической БД.
+Все команды `docker compose` выполняйте в корне репозитория, где находится
+`docker-compose.yml`. Соберите и примените миграции в отдельной синтетической БД.
 
 ```sh
 docker compose build api
@@ -79,14 +80,22 @@ docker compose exec -it \
   api python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --no-proxy-headers
 ```
 
-В другом терминале выполните следующие две команды. После пересборки образа
-в нём доступен `curl`. Python управляет последовательностью запросов и хранит
+Оставьте Uvicorn запущенным в первом терминале. Во втором терминале перейдите
+в тот же корень репозитория. Порт 8001 доступен внутри контейнера по loopback,
+проверка через браузер хоста не предусмотрена. Убедитесь, что API отвечает:
+
+```sh
+docker compose exec -T api curl --noproxy '*' --fail --silent --show-error \
+  --max-time 5 http://127.0.0.1:8001/health
+```
+
+Затем запустите проверку одной командой `docker compose exec`. После пересборки
+образа в нём доступен `curl`. Python управляет последовательностью запросов и хранит
 cookies и CSRF во временном каталоге с закрытыми правами. Пароль вводится через
 `getpass` и передаётся curl через stdin. На экран выводятся только HTTP-статусы.
 
 ```sh
-docker compose exec -it api sh
-python3 -c '
+docker compose exec -it api python3 -c '
 import json
 import subprocess
 from getpass import getpass
@@ -135,7 +144,6 @@ with TemporaryDirectory(prefix="auth-check-") as directory:
     request("POST", "/auth/logout", 204, csrf=csrf)
     request("GET", "/auth/me", 401)
 '
-exit
 ```
 
 Ожидаемые статусы `200, 200, 200, 204, 401`. После проверки остановите отдельный
