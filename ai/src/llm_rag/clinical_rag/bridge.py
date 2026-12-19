@@ -23,6 +23,7 @@ from .indexer import PARSER_VERSION
 from .pro import evaluate
 from .retriever import retrieve
 from .sync import current
+from .role_proposal import RoleRoute, has_subject
 
 
 def classify(prepared, base, complete, context):
@@ -32,6 +33,8 @@ def classify(prepared, base, complete, context):
     # are all terminal. Only the empty-fragment fallback needs Pro.
     if base.rule_applied or c.inn != result.inn or c.status != ClassificationStatus.NO_EVIDENCE:
         return base
+    if isinstance(packets, RoleRoute):
+        return replace(base, classification=packets.evaluate(c, complete))
     value = evaluate(
         result, title, complete, context=context, prepared=packets,
         local_diagnosis=c.diagnosis, diagnostics=False,
@@ -64,11 +67,14 @@ def _review_action(result):
 
 
 def prepare(request, registry, deadline, links, aliases, root, cfg):
-    return prepare_snapshot(request, registry, deadline, links, aliases, root, cfg, current(root, cfg))
+    return prepare_snapshot(
+        request, registry, deadline, links, aliases, root, cfg, current(root, cfg),
+        role_proposals=cfg.get("RAG_ROLE_PROPOSALS", "1") == "1",
+    )
 
 
 def prepare_snapshot(
-    request, registry, deadline, links, aliases, root, cfg, snapshot, *, with_vectors=True, with_lite=True
+    request, registry, deadline, links, aliases, root, cfg, snapshot, *, with_vectors=True, with_lite=True, role_proposals=False
 ):
     """Select evidence from a checked snapshot. No client or network access here."""
     folder, state = snapshot
@@ -138,12 +144,13 @@ def prepare_snapshot(
                 continue
             names = (*aliases, *local_names(e.key)) if d.name != e.title else ()
             scope = resolve_scope(d, e, names)
-            if scope is None:
+            provisional = role_proposals and (scope is None or scope.manual) and has_subject(d, e, names)
+            if scope is None and not provisional:
                 actions[key] = MESSAGES["DIAGNOSIS_MISMATCH"]
                 issues[key] = "DIAGNOSIS_MISMATCH"
                 continue
-            title = scope.title
-            if not scope.manual:
+            title = e.title
+            if provisional or not scope.manual:
                 titles.add(title)
             inn = index.resolve(p.name, p.dosage or "").mnn
             if not inn or "+" in inn or "/" in inn:
@@ -174,7 +181,18 @@ def prepare_snapshot(
                     "NO_MENTION",
                 ):
                     raise ValueError("Invalid retrieval")
-                result, packets = scope.prepare(result, local)
+                if provisional:
+                    route = (
+                        RoleRoute.create(result, e, db.blocks(e.key), len(cache))
+                        if result.status == "CANDIDATES" else None
+                    )
+                    if route is None:
+                        issues[key] = "NEEDS_REVIEW"
+                        actions[key] = _review_action(result)
+                        continue
+                else:
+                    route = None
+                    result, packets = scope.prepare(result, local)
                 required = {"icd10": d.icd10}
                 if d.recommendation_edition:
                     required["recommendation_edition"] = e.key
@@ -188,7 +206,10 @@ def prepare_snapshot(
                         f, fragment_id=sha256(f"{namespace}/{f.fragment_id}".encode()).hexdigest()[:24]
                     )
 
-                packets = tuple(tuple(scoped(f) for f in packet) for packet in packets)
+                if route is not None:
+                    packets = (tuple(route.fragments.values()),)
+                else:
+                    packets = tuple(tuple(scoped(f) for f in packet) for packet in packets)
                 for packet in packets:
                     for f in packet:
                         documents[f.fragment_id] = EvidenceDocument(
@@ -198,7 +219,7 @@ def prepare_snapshot(
                             required_context=required,
                             retrieved_at=state["retrieved_at"],
                         )
-                cache[identity] = prepared[key] = (result, title, packets)
+                cache[identity] = prepared[key] = (result, title, route or packets)
                 if result.review_only:
                     issues[key] = "NEEDS_REVIEW"
                     actions[key] = _review_action(result)

@@ -235,6 +235,13 @@ def _analyze_request(
         else:
             from llm_rag.ml2.classifier import policy_fingerprint
         policy_version, policy_sha = policy_fingerprint()
+    role_pairs = set()
+    if use_pro and resources.prepared_pairs:
+        from llm_rag.clinical_rag.role_proposal import RoleRoute, fingerprint
+
+        role_pairs = {key for key, value in resources.prepared_pairs.items() if isinstance(value[2], RoleRoute)}
+        if role_pairs:
+            policy_version, policy_sha = fingerprint(policy_sha)
     structured = use_pro or reviewed is not None
     manifest = IntegrationManifest(
         registry=_descriptor(resources.registry, resources.registry.version) if resources.registry else None,
@@ -260,8 +267,14 @@ def _analyze_request(
 
         if use_pro and resources.prepared_pairs is not None:
             from llm_rag.clinical_rag.engines import LivePro
+            from llm_rag.clinical_rag.role_pilot import PUBLIC_PROMPT, Vote
 
-            invoke = LivePro.from_provider(provider)
+            live = LivePro.from_provider(provider)
+
+            def invoke(system, user):
+                if system == PUBLIC_PROMPT:
+                    return provider.complete_json(json.loads(user), system, Vote.model_json_schema())
+                return live(system, user)
         elif use_pro:
             from llm_rag.ml2.pro_evidence import SCHEMA
 
@@ -338,6 +351,10 @@ def _analyze_request(
             if issue == "CONTEXT_LIMIT":
                 pending.append(UnprocessedPair(**identity, reason="CONTEXT_LIMIT"))
                 continue
+            provisional = (link.item_id, link.diagnosis_id) in role_pairs
+            if provisional and not issue and (approved is not None or provider is None or form.status == "MISMATCH"):
+                # A public role cannot replace a corpus decision or resolve a mismatch.
+                issue = "NEEDS_REVIEW"
             if issue in {"DIAGNOSIS_MISMATCH", "NEEDS_CONTEXT", "NEEDS_REVIEW"}:
                 # Применимость редакции проверяется до вызова модели и правил корпуса.
                 pairs.append(
@@ -517,14 +534,33 @@ def _analyze_request(
                     ):
                         inp.missing_context.append("context.age")
             evidence = verify_ml2_evidence(inp, snapshot, approved_corpus=approved)
-            if structured and proposal and (evidence.status != "VERIFIED" or form.status == "MISMATCH"):
+            # Preserve a provisional role only when every quote is verified and the
+            # outstanding question is local applicability, never a source conflict.
+            role_only = (
+                provisional
+                and evidence.status == "INSUFFICIENT_DATA"
+                and bool(evidence.citations)
+                and evidence.citations == inp.citations
+                and not evidence.reasons
+                and "clinical_applicability" in evidence.missing_context
+            )
+            if structured and proposal and (
+                (evidence.status != "VERIFIED" and not role_only) or form.status == "MISMATCH"
+            ):
                 proposal = None
                 inp.category = None
                 inp.ml2_status = "NEEDS_REVIEW"
                 inp.classification_reason = "Сверьте форму препарата и подтверждение цитат в снимке КР."
             explanation = explain_pair(inp, evidence)
             direct = managed and prepared is not None and prepared[0].require_direct_proof
-            if structured and (not proposal or reviewed is not None or direct) and inp.classification_reason:
+            if provisional and not proposal and inp.classification_reason:
+                explanation.comment = "Предложение не сформировано. " + inp.classification_reason
+            elif provisional and proposal:
+                explanation.comment = (
+                    f"Предварительная роль по КР — {proposal}. {result.review_reason} "
+                    "Модель не видела текст заявки. Условия назначения требуют сверки."
+                )
+            elif structured and (not proposal or reviewed is not None or direct) and inp.classification_reason:
                 explanation.comment += " " + inp.classification_reason
             reasons = {
                 "INN_UNRESOLVED": "INN_UNRESOLVED",
@@ -550,12 +586,18 @@ def _analyze_request(
                 form_status=form.status,
                 form_reason=form.reason,
                 classification_diagnostics=evaluation.classification_diagnostics,
-                pro_grounds=list(result.grounds) if structured else None,
+                pro_grounds=list(result.grounds) if structured and not provisional else None,
             )
             if form.status == "MISMATCH":
                 pair.reasons.append("FORM_MISMATCH")
-            inputs.append(inp)
-            explanations.append(explanation)
+            if provisional:
+                if proposal:
+                    pair.reasons.append("NEEDS_REVIEW")
+                pair.generation_mode = "MODEL" if provider and pair.evidence_status != "PROCESSING_ERROR" else "FALLBACK"
+                pair.staff_actions = ["Сверьте с заявкой. " + c for c in result.conditions]
+            else:
+                inputs.append(inp)
+                explanations.append(explanation)
         except EvidenceContextLimit:
             pending.append(UnprocessedPair(**identity, reason="CONTEXT_LIMIT"))
             continue
