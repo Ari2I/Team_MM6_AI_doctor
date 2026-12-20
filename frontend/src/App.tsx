@@ -12,6 +12,8 @@ import { logout, me } from './auth-api'
 import { cancelWork, connectSession, errorText, resetSession, sessionSignal } from './auth-session'
 import { LoginForm } from './components/LoginForm'
 import { MyApplications } from './components/MyApplications'
+import { AdminAudit } from './components/AdminAudit'
+import { AdminUsers } from './components/AdminUsers'
 import './auth.css'
 
 function Header({ children }: { children?: ReactNode }) {
@@ -204,6 +206,8 @@ function Accounts() {
         <button className="button secondary" onClick={leave}>Повторить выход</button></div> : <p role="status">Выходим…</p>)}
       {(screen === 'login' || screen === 'password') &&
         <LoginForm key={screen} change={screen === 'password'} onSuccess={accept}/>}
+      {admin && screen === 'users' && <AdminUsers/>}
+      {admin && screen === 'audit' && <AdminAudit/>}
       {secretary && screen === 'list' && <MyApplications open={id => navigate('work', id)}/>}
     </main>}
   </>
