@@ -11,7 +11,8 @@ npm run dev
 
 Vite проксирует `/applications`, `/auth` и `/health`
 на `http://127.0.0.1:8000`, сохраняя путь. API должен быть запущен отдельно.
-В режиме `basic` список заявок не запрашивается. Сохранённую карточку можно открыть через
+В режиме `accounts` интерфейс запрашивает сессию и список собственных заявок.
+Режим `basic` сохранён для явного локального dev-профиля. Сохранённую карточку можно открыть через
 `?application={id}`.
 
 В режиме `basic` переменная `VITE_API_URL` задаёт базовый URL API без завершающего слеша, по умолчанию пустая
@@ -58,7 +59,7 @@ Vite проксирует `/applications`, `/auth` и `/health`
 ## Режимы авторизации
 
 `VITE_AUTH_MODE` задаётся при сборке или запуске Vite. Значение по умолчанию
-`basic` сохраняет старый интерфейс. Для `accounts` нужен API с `AUTH_MODE=accounts`,
+`accounts` используется в customer-сборке. Для `accounts` нужен API с `AUTH_MODE=accounts`,
 миграциями, настроенным администратором и точным origin интерфейса в списке
 доверенных источников. Используйте HTTPS с Secure cookie. HTTP допустим только
 на явно настроенном изолированном стенде разработки. Секреты не передаются в Vite.
@@ -68,7 +69,7 @@ Vite проксирует `/applications`, `/auth` и `/health`
 npm ci
 npm test
 npx tsc --noEmit
-VITE_AUTH_MODE=basic npm run build
+VITE_AUTH_MODE=basic npm run build  # только явный dev-профиль
 VITE_AUTH_MODE=accounts npm run build
 VITE_AUTH_MODE=accounts npm run dev
 ```
@@ -97,16 +98,12 @@ VITE_AUTH_MODE=accounts npm run dev
 
 ## Docker и nginx
 
-Из корня репозитория, для уже подготовленного и запущенного API нужного режима
-выберите одну пару команд. Корневой Compose не передаёт настройки аккаунтов
-в API. Для accounts нужен отдельно настроенный API в сети web с именем
-`api:8000`. Сборка web сама режим API не переключает.
+Из корня репозитория запущенный customer-профиль использует accounts и передаёт
+настройки API через переменные окружения. Перед запуском задайте PostgreSQL,
+`AUTH_LOGIN_KEY_HASH_SECRET` и `AUTH_TRUSTED_ORIGINS`. Basic-команды относятся
+только к отдельному dev-профилю.
 
 ```sh
-# basic
-docker compose build --build-arg VITE_AUTH_MODE=basic web
-docker compose up -d --no-build --no-deps web
-
 # accounts
 docker compose build --build-arg VITE_AUTH_MODE=accounts web
 docker compose up -d --no-build --no-deps web
@@ -122,8 +119,8 @@ docker compose ps web
 entrypoint ожидает HTTP 401 от анонимного GET /auth/me при запуске и
 останавливается при ином ответе. Убедитесь, что API уже готов. В этом режиме
 nginx отключает Basic Auth, убирает Authorization, запрещает кеширование,
-отключает access log и добавляет защитные заголовки. В basic сохраняется
-настройка через WEB_USER и WEB_PASSWORD. Для обоих режимов лимит тела 10 МБ,
+отключает access log и добавляет защитные заголовки. Явный dev-профиль basic
+сохраняет настройку через WEB_USER и WEB_PASSWORD. Для обоих режимов лимит тела 10 МБ,
 таймауты прокси 300 секунд. Перед рабочим запуском проверьте TLS и доверие
 к адресу nginx на стороне API.
 

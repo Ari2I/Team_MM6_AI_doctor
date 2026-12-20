@@ -93,6 +93,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          VITE_AUTH_MODE: accounts
 
   images:
     name: Сборка контейнеров
@@ -103,7 +105,7 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --target ai-network --tag vrach-api:ci .
-      - run: docker build --tag vrach-web:ci frontend
+      - run: docker build --build-arg VITE_AUTH_MODE=accounts --tag vrach-web:ci frontend
 
   required:
     name: Main CI

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-ENV_PREFIXES = ("AI_", "COMPOSE_", "GIGACHAT_", "POSTGRES_", "RAG_", "WEB_")
+ENV_PREFIXES = ("AI_", "AUTH_", "COMPOSE_", "GIGACHAT_", "POSTGRES_", "RAG_", "WEB_")
 
 
 @pytest.fixture(scope="module")
@@ -33,6 +33,8 @@ def render(compose, tmp_path):
         POSTGRES_USER="compose_test",
         POSTGRES_PASSWORD="placeholder",
         WEB_PORT="8080",
+        AUTH_LOGIN_KEY_HASH_SECRET="synthetic-auth-key-for-compose-tests-32",
+        AUTH_TRUSTED_ORIGINS='["http://localhost:8080"]',
         AI_BACKEND_REVISION="a" * 40,
         AI_LIBRARY_REVISION="b" * 40,
     )
@@ -60,6 +62,9 @@ def test_base_compose_starts_without_clinical_rag(render):
     services = render()
     assert services["api"]["build"]["target"] == "template"
     assert services["api"]["environment"]["AI_MODE"] == "template"
+    assert services["api"]["environment"]["AUTH_MODE"] == "accounts"
+    assert services["web"]["build"]["args"]["VITE_AUTH_MODE"] == "accounts"
+    assert "WEB_USER" not in services["web"].get("environment", {})
     assert "RAG_CLINICAL_DIR" not in services["api"]["environment"]
     assert "clinical-sync" not in services
 

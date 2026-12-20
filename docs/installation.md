@@ -68,9 +68,12 @@ git status --short --branch
 ```bash
 export VrachProject=vrach-demo
 export POSTGRES_DB=vrach POSTGRES_USER=vrach
-export WEB_PORT=18081 WEB_USER=demo_check
+export WEB_PORT=18081
 export AI_MODE=template API_BUILD_TARGET=template AI_CORPUS_PATH=
 export DOCS_ENABLED=false LIST_ENDPOINT_ENABLED=false
+export AUTH_MODE=accounts
+export AUTH_TRUSTED_ORIGINS='["http://localhost:18081"]'
+export AUTH_COOKIE_SECURE=false AUTH_DEV_ALLOW_INSECURE_COOKIE=true
 
 set_private_env() {
   printf '%s: ' "$1"
@@ -79,7 +82,7 @@ set_private_env() {
   export "$1"
 }
 set_private_env POSTGRES_PASSWORD
-set_private_env WEB_PASSWORD
+set_private_env AUTH_LOGIN_KEY_HASH_SECRET
 
 dc_demo() {
   docker compose --env-file /dev/null -p "$VrachProject" -f docker-compose.yml "$@"
@@ -93,12 +96,15 @@ $script:VrachProject = 'vrach-demo'
 $env:POSTGRES_DB = 'vrach'
 $env:POSTGRES_USER = 'vrach'
 $env:WEB_PORT = '18081'
-$env:WEB_USER = 'demo_check'
 $env:AI_MODE = 'template'
 $env:API_BUILD_TARGET = 'template'
 $env:AI_CORPUS_PATH = ''
 $env:DOCS_ENABLED = 'false'
 $env:LIST_ENDPOINT_ENABLED = 'false'
+$env:AUTH_MODE = 'accounts'
+$env:AUTH_TRUSTED_ORIGINS = '["http://localhost:18081"]'
+$env:AUTH_COOKIE_SECURE = 'false'
+$env:AUTH_DEV_ALLOW_INSECURE_COOKIE = 'true'
 
 function Set-PrivateEnv([string]$Name) {
     $secure = Read-Host $Name -AsSecureString
@@ -112,7 +118,7 @@ function Set-PrivateEnv([string]$Name) {
     }
 }
 Set-PrivateEnv POSTGRES_PASSWORD
-Set-PrivateEnv WEB_PASSWORD
+Set-PrivateEnv AUTH_LOGIN_KEY_HASH_SECRET
 
 function dc_demo {
     & docker compose --env-file NUL -p $script:VrachProject -f docker-compose.yml @args
@@ -126,8 +132,8 @@ function dc_demo {
 
 Значения доступны только процессу терминала и его дочерним процессам. После
 закрытия окна заново задайте те же настройки и функции; не придумывайте новый
-пароль для существующей БД. Введите непустые пароли. Если заполнено только одно
-из `WEB_USER`/`WEB_PASSWORD`, nginx выключает Basic Auth.
+пароль для существующей БД или новый ключ авторизации. В customer-профиле
+accounts создайте первого администратора после миграций.
 
 ## Сборка и запуск
 
@@ -139,11 +145,13 @@ dc_demo up -d --wait --wait-timeout 180 db
 dc_demo run --rm --no-deps api alembic upgrade head
 dc_demo up -d --no-build --wait --wait-timeout 180 api web
 dc_demo exec -T api python -m app.scripts.import_reference data/reference/demo-v2.json --activate
+dc_demo exec -it api python -m app.scripts.create_admin admin
 dc_demo ps
 ```
 
 Импорт выполняется один раз на новой демо-БД. Повторный импорт той же версии
-отклоняется. Откройте `http://localhost:<WEB_PORT>/` и войдите по Basic Auth.
+отклоняется. Откройте `http://localhost:<WEB_PORT>/` и войдите под созданным
+администратором.
 `/health` открыт, `/docs` и список заявок по умолчанию закрыты и возвращают 404.
 
 Загрузите файлы из `data/demo/`:
@@ -183,7 +191,8 @@ dc_demo up -d --no-build --force-recreate --wait --wait-timeout 180 api web
 ## Частые проблемы
 
 - **Порт занят:** выберите свободный `WEB_PORT` и пересоздайте `web`.
-- **401:** проверьте свои значения `WEB_USER`/`WEB_PASSWORD`; пересоздайте `web`.
+- **401:** проверьте сессионную cookie, origin `http://localhost:<WEB_PORT>` и
+  наличие пользователя, созданного через `create_admin`; пересоздайте `web`.
 - **404 на `/docs` или списке:** это штатные ограничения защищённой сборки.
 - **Нет категорий:** проверьте импорт `demo-v2` в БД того же Compose-проекта.
 - **Ошибка PostgreSQL password authentication:** сохранённая БД ожидает старый

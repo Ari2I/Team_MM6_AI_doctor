@@ -9,6 +9,12 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?Укажите POSTGRES_DB в окружении}
       POSTGRES_USER: ${POSTGRES_USER:?Укажите POSTGRES_USER в окружении}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD в окружении}
+      AUTH_MODE: ${AUTH_MODE:-accounts}
+      AUTH_LOGIN_KEY_HASH_SECRET: ${AUTH_LOGIN_KEY_HASH_SECRET:?Укажите AUTH_LOGIN_KEY_HASH_SECRET в окружении}
+      AUTH_TRUSTED_ORIGINS: ${AUTH_TRUSTED_ORIGINS:?Укажите AUTH_TRUSTED_ORIGINS в окружении}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      AUTH_DEV_ALLOW_INSECURE_COOKIE: ${AUTH_DEV_ALLOW_INSECURE_COOKIE:-true}
+      AUTH_SECURITY_HEADERS_PROFILE: ${AUTH_SECURITY_HEADERS_PROFILE:-development}
       DOCS_ENABLED: ${DOCS_ENABLED:-${ENABLE_API_DOCS:-false}}
       LIST_ENDPOINT_ENABLED: ${LIST_ENDPOINT_ENABLED:-${ENABLE_APPLICATION_LIST:-false}}
       AI_MODE: ${AI_MODE:-template}
@@ -41,10 +47,10 @@ services:
       start_period: 10s
 
   web:
-    build: ./frontend
-    environment:
-      WEB_USER: ${WEB_USER:-}
-      WEB_PASSWORD: ${WEB_PASSWORD:-}
+    build:
+      context: ./frontend
+      args:
+        VITE_AUTH_MODE: ${VITE_AUTH_MODE:-accounts}
     ports:
       - "${WEB_PORT:?Укажите WEB_PORT в окружении}:80"
     depends_on:
