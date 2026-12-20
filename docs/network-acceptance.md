@@ -141,6 +141,12 @@ dc_acceptance exec -T api python scripts/verify_network_acceptance.py --state-st
   < .local/network-acceptance/state.json
 ```
 
+Сквозной PostgreSQL-тест `tests/test_accounts_ownership_postgres.py` повторяет
+этот сценарий под секретарём и отдельно проверяет анонимный запрос и второго
+секретаря. Для чужой карточки, AI-отчёта и Excel ожидается одинаковый `404
+not_found`. Внешний стенд дополнительно проверьте вручную с двумя секретарями,
+не используя admin для загрузки.
+
 Загрузка выполняется один раз. state.json защищает от случайного повторного POST;
 он содержит только UUID и хэши ответов. При наличии отчёта HTTP-скрипт проверит
 повторное чтение и Excel, но окончательное подтверждение модели/Embeddings даёт
