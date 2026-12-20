@@ -2,19 +2,40 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Generator
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import AuthSettings, get_auth_settings
 from app.models import User, UserRole, UserSession
-from app.services.audit import write_auth_event
+from app.schemas.admin_api import (
+    AdminResetPassword,
+    AdminUserCreate,
+    AdminUserPage,
+    AdminUserPatch,
+    AdminUserView,
+    AuditEventPage,
+    AuditEventView,
+)
+from app.services.admin_accounts import AdminAccountError, AdminAccountService
+from app.services.audit import write_audit_event, write_auth_event
+from app.services.audit_reader import (
+    AuditCursorError,
+    audit_query,
+    count_recent_exports,
+    decode_audit_cursor,
+    encode_audit_cursor,
+)
 from app.services.auth import (
     AuthService,
     AuthServiceError,
@@ -248,6 +269,107 @@ def application_secretary(
     return user
 
 
+def require_admin_context(
+    context: Annotated[tuple[AuthService, User, UserSession], Depends(get_current_context)],
+) -> tuple[AuthService, User, UserSession]:
+    service, user, item = context
+    if user.role != UserRole.ADMIN:
+        raise AuthServiceError("forbidden", "Недостаточно прав.", 403)
+    if user.must_change_password:
+        raise AuthServiceError("must_change_password", "Сначала смените временный пароль.", 403)
+    return service, user, item
+
+
+AdminContext = Annotated[tuple[AuthService, User, UserSession], Depends(require_admin_context)]
+
+
+def _admin_service(service: AuthService) -> AdminAccountService:
+    return AdminAccountService(service.settings, service.passwords)
+
+
+def _admin_error(error: AdminAccountError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content={
+            "errors": [
+                {
+                    "level": "critical",
+                    "code": error.code,
+                    "message": str(error),
+                    "row": None,
+                    "column": None,
+                }
+            ]
+        },
+    )
+
+
+def _audit_unavailable_error() -> JSONResponse:
+    return auth_error(
+        AuthServiceError(
+            "audit_unavailable", "Сервис временно недоступен. Повторите попытку позже.", 503
+        )
+    )
+
+
+def _check_admin_csrf(
+    request: Request,
+    service: AuthService,
+    item: UserSession,
+    csrf_token: str | None,
+) -> None:
+    _check_origin(request, service.settings)
+    if not service.csrf_valid(item, csrf_token):
+        raise AuthServiceError("csrf_failed", "Обновите страницу и повторите действие.", 403)
+
+
+def _admin_user_page(session: Session, cursor: str | None, limit: int) -> AdminUserPage:
+    statement = select(User)
+    try:
+        decoded = decode_audit_cursor(cursor)
+    except AuditCursorError as error:
+        raise AdminAccountError(
+            "invalid_request", "Курсор имеет недопустимый формат.", 422
+        ) from error
+    if decoded is not None:
+        created_at, identifier = decoded
+        statement = statement.where(
+            or_(
+                User.created_at < created_at,
+                and_(User.created_at == created_at, User.id < identifier),
+            )
+        )
+    rows = list(
+        session.scalars(
+            statement.order_by(User.created_at.desc(), User.id.desc()).limit(limit + 1)
+        ).all()
+    )
+    next_cursor = None
+    if len(rows) > limit:
+        last = rows.pop()
+        next_cursor = encode_audit_cursor(last.created_at, last.id)
+    return AdminUserPage(
+        items=[AdminUserView.model_validate(user) for user in rows], next_cursor=next_cursor
+    )
+
+
+def _audit_view(event: object) -> AuditEventView:
+    item = event
+    details = item.details if item.object_type != "application" else {}
+    return AuditEventView(
+        occurred_at=item.occurred_at,
+        id=item.id,
+        actor_user_id=item.actor_user_id,
+        action=item.action,
+        object_type=item.object_type,
+        object_id=item.object_id,
+        outcome=item.outcome,
+        ip_address=str(item.ip_address) if item.ip_address is not None else None,
+        user_agent=safe_user_agent(item.user_agent),
+        details=details,
+    )
+
+
 @router.get("/csrf", response_model=None)
 def csrf(
     request: Request,
@@ -449,3 +571,217 @@ def change_password(
                 "auth_unavailable", "Сервис временно недоступен. Повторите попытку позже.", 503
             )
         )
+
+
+@router.post("/users", response_model=AdminUserView, status_code=201)
+def create_user(
+    payload: AdminUserCreate,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> AdminUserView | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_admin_csrf(request, service, item, csrf_token)
+        user = _admin_service(service).create(
+            session, actor.id, payload.login, payload.role, payload.temporary_password
+        )
+        return AdminUserView.model_validate(user)
+    except AdminAccountError as error:
+        session.rollback()
+        return _admin_error(error)
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.get("/users", response_model=AdminUserPage)
+def list_users(
+    session: DB,
+    context: AdminContext,
+    cursor: str | None = Query(None, max_length=512),
+    limit: int = Query(50, ge=1, le=100),
+) -> AdminUserPage | JSONResponse:
+    try:
+        return _admin_user_page(session, cursor, limit)
+    except AdminAccountError as error:
+        return _admin_error(error)
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserView)
+def patch_user(
+    user_id: UUID,
+    payload: AdminUserPatch,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> AdminUserView | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_admin_csrf(request, service, item, csrf_token)
+        user = _admin_service(service).patch(
+            session,
+            actor.id,
+            user_id,
+            is_active=payload.is_active,
+            role=payload.role,
+        )
+        return AdminUserView.model_validate(user)
+    except AdminAccountError as error:
+        session.rollback()
+        return _admin_error(error)
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.post("/users/{user_id}/unlock", status_code=204, response_model=None)
+def unlock_user(
+    user_id: UUID,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> Response | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_admin_csrf(request, service, item, csrf_token)
+        _admin_service(service).unlock(session, actor.id, user_id)
+        return Response(status_code=204)
+    except AdminAccountError as error:
+        session.rollback()
+        return _admin_error(error)
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.post("/users/{user_id}/reset-password", status_code=204, response_model=None)
+def reset_user_password(
+    user_id: UUID,
+    payload: AdminResetPassword,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> Response | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_admin_csrf(request, service, item, csrf_token)
+        _admin_service(service).reset_password(
+            session, actor.id, user_id, payload.temporary_password
+        )
+        return Response(status_code=204)
+    except AdminAccountError as error:
+        session.rollback()
+        return _admin_error(error)
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.post("/users/{user_id}/sessions/revoke-all", status_code=204, response_model=None)
+def revoke_user_sessions(
+    user_id: UUID,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> Response | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_admin_csrf(request, service, item, csrf_token)
+        _admin_service(service).revoke_sessions(session, actor.id, user_id)
+        return Response(status_code=204)
+    except AdminAccountError as error:
+        session.rollback()
+        return _admin_error(error)
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.get("/audit", response_model=AuditEventPage)
+def read_audit(
+    session: DB,
+    context: AdminContext,
+    from_time: datetime | None = Query(None, alias="from"),  # noqa: B008
+    to_time: datetime | None = Query(None, alias="to"),  # noqa: B008
+    action: str | None = Query(None, max_length=64),
+    actor_user_id: UUID | None = None,
+    outcome: str | None = Query(None, max_length=32),
+    cursor: str | None = Query(None, max_length=512),
+    limit: int = Query(50, ge=1, le=100),
+) -> AuditEventPage | JSONResponse:
+    service, actor, _ = context
+    try:
+        events = audit_query(
+            session,
+            from_time=from_time,
+            to_time=to_time,
+            action=action,
+            actor_user_id=actor_user_id,
+            outcome=outcome,
+            cursor=cursor,
+            limit=limit,
+        )
+        write_audit_event(session, "audit.viewed", actor_user_id=actor.id)
+        if len(events) > limit:
+            last = events.pop()
+            next_cursor = encode_audit_cursor(last.occurred_at, last.id)
+        else:
+            next_cursor = None
+        return AuditEventPage(
+            items=[_audit_view(event) for event in events], next_cursor=next_cursor
+        )
+    except AuditCursorError:
+        return _admin_error(
+            AdminAccountError("invalid_request", "Курсор имеет недопустимый формат.", 422)
+        )
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.get("/audit/export", response_class=StreamingResponse, response_model=None)
+def export_audit(
+    session: DB,
+    context: AdminContext,
+    from_time: datetime | None = Query(None, alias="from"),  # noqa: B008
+    to_time: datetime | None = Query(None, alias="to"),  # noqa: B008
+    limit: int = Query(1000, ge=1, le=10000),  # noqa: B008
+) -> StreamingResponse | JSONResponse:
+    service, actor, _ = context
+    if from_time is None or to_time is None or to_time < from_time:
+        return _admin_error(
+            AdminAccountError("invalid_request", "Нужно указать корректный период.", 422)
+        )
+    now = datetime.now(UTC)
+    if (to_time - from_time).days > 31 or to_time > now:
+        return _admin_error(
+            AdminAccountError("invalid_request", "Период экспорта слишком большой.", 422)
+        )
+    try:
+        if count_recent_exports(session, actor.id, now - timedelta(minutes=10)) >= 3:
+            return _admin_error(
+                AdminAccountError("too_many_attempts", "Повторите попытку позже.", 429)
+            )
+        events = audit_query(
+            session,
+            from_time=from_time,
+            to_time=to_time,
+            limit=limit,
+        )[:limit]
+        write_audit_event(session, "audit.exported", actor_user_id=actor.id)
+        session.commit()
+    except (AuditCursorError, SQLAlchemyError):
+        session.rollback()
+        return _audit_unavailable_error()
+
+    def lines():
+        for event in events:
+            yield json.dumps(_audit_view(event).model_dump(mode="json"), ensure_ascii=False) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")

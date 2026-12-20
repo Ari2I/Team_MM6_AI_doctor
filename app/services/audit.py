@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, insert, select
+from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent
@@ -20,6 +20,15 @@ ApplicationAction = Literal[
     "application.viewed",
     "application.ai_report_viewed",
     "application.report_downloaded",
+]
+
+AdminAction = Literal[
+    "account.created",
+    "account.disabled",
+    "account.role_changed",
+    "account.unlocked",
+    "account.sessions_revoked",
+    "password.reset_completed",
 ]
 
 
@@ -48,6 +57,20 @@ class OwnershipAssignedDetails(BaseModel):
     origin: Literal["legacy_assignment"] = "legacy_assignment"
     reason_code: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     executor: Literal["cli"] = "cli"
+
+
+class AdminAuditDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["admin.1"] = "admin.1"
+    origin: Literal["api"] = "api"
+
+
+class AuditReadDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["audit.1"] = "audit.1"
+    origin: Literal["api"] = "api"
 
 
 class AuditUnavailable(RuntimeError):
@@ -87,16 +110,9 @@ def write_access_denied(
     try:
         with SessionLocal() as session, session.begin():
             since = datetime.now(UTC) - timedelta(minutes=1)
-            recent = session.scalar(
-                select(func.count())
-                .select_from(AuditEvent)
-                .where(
-                    AuditEvent.action == "access.denied",
-                    AuditEvent.actor_user_id == actor_user_id,
-                    AuditEvent.occurred_at >= since,
-                )
-            )
-            if (recent or 0) >= 20:
+            from app.services.audit_reader import count_recent_access_denied
+
+            if count_recent_access_denied(session, actor_user_id, since) >= 20:
                 return
             session.execute(
                 insert(AuditEvent.__table__)
@@ -127,6 +143,48 @@ def write_ownership_assigned(
             object_id=application_id,
             outcome="success",
             details=OwnershipAssignedDetails(reason_code=reason_code).model_dump(),
+        )
+    )
+
+
+def write_admin_event(
+    session: Session,
+    action: AdminAction,
+    *,
+    actor_user_id: UUID,
+    object_id: UUID | None,
+    outcome: Literal["success", "failure"] = "success",
+) -> None:
+    session.execute(
+        insert(AuditEvent.__table__)
+        .inline()
+        .values(
+            actor_user_id=actor_user_id,
+            action=action,
+            object_type="user",
+            object_id=object_id,
+            outcome=outcome,
+            details=AdminAuditDetails().model_dump(),
+        )
+    )
+
+
+def write_audit_event(
+    session: Session,
+    action: Literal["audit.viewed", "audit.exported"],
+    *,
+    actor_user_id: UUID,
+) -> None:
+    session.execute(
+        insert(AuditEvent.__table__)
+        .inline()
+        .values(
+            actor_user_id=actor_user_id,
+            action=action,
+            object_type="audit",
+            object_id=None,
+            outcome="success",
+            details=AuditReadDetails().model_dump(),
         )
     )
 

@@ -384,6 +384,22 @@ class AuthService:
         value = token_bytes(csrf or "")
         return value is not None and hmac.compare_digest(item.csrf_token_hash, token_hash(value))
 
+    def unlock_account(self, session: Session, login: str) -> None:
+        """Сбросить только account throttle, сохранив IP-бюджет."""
+        key = self._scope_hash("account", login)
+        row = session.scalar(
+            select(AuthThrottle)
+            .where(AuthThrottle.scope_type == "account", AuthThrottle.scope_key_hash == key)
+            .with_for_update()
+        )
+        if row is not None:
+            now = self._now()
+            row.failure_count = 0
+            row.locked_until = None
+            row.window_started_at = now
+            row.expires_at = now + timedelta(seconds=self.settings.throttle_retention_seconds)
+            session.flush()
+
     def logout(self, session: Session, item: UserSession, user: User, ip: str, agent: str) -> None:
         now = self._now()
         item.revoked_at = item.revoked_at or now
