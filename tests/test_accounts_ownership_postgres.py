@@ -49,7 +49,12 @@ def accounts(monkeypatch: pytest.MonkeyPatch) -> AuthSettings:
 
 def _db_override(session: Session):
     def provide() -> Iterator[Session]:
-        yield session
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
     return provide
 
