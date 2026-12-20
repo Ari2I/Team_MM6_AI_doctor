@@ -365,13 +365,16 @@ def test_remaining_application_budget_limits_next_worker(
     now = ai_adapter.monotonic()
     service.deadline = now + 3
     monkeypatch.setattr(ai_adapter, "monotonic", lambda: now)
+    observed_timeout: float | None = None
 
     def run(*args: Any, **kwargs: Any) -> Any:
-        assert kwargs["timeout"] == 3
+        nonlocal observed_timeout
+        observed_timeout = kwargs["timeout"]
         raise subprocess.TimeoutExpired(args[0], 3)
 
     monkeypatch.setattr(subprocess, "run", run)
     assert service.analyze(pair, local).review_reason == "AI_TIMEOUT"
+    assert observed_timeout == pytest.approx(3)
 
 
 def test_timeout_retains_only_safe_network_metadata(
