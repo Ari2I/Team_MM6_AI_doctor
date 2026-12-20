@@ -36,11 +36,9 @@ export async function loadAIReport(id: string, signal: AbortSignal) {
   const json: unknown = await response.json().catch(() => { throw new RequestError(AI_REPORT_ERROR) })
   return parseAIReport(json, id)
 }
-export async function uploadApplication(file: File, diagnoses: string[], signal: AbortSignal, ageGroup = '') {
+export async function uploadApplication(file: File, signal: AbortSignal) {
   const body = new FormData()
   body.set('file', file)
-  diagnoses.forEach(diagnosis => body.append('diagnoses', diagnosis))
-  if (ageGroup) body.set('age_group', ageGroup)
   return readCard(await fetchApi('/applications', { method: 'POST', body, signal }))
 }
 export async function downloadReport(id: string, signal: AbortSignal): Promise<void> {

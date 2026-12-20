@@ -18,7 +18,7 @@ SOURCE_FILES = (
     "embeddings.py",
     "integration_contracts.py",
     "integration_excel.py",
-    "excel_scenario.py",
+    "excel_amount.py",
     "ml2/classifier.py",
     "ml2/clinicalrecs.py",
     "ml2/official.py",

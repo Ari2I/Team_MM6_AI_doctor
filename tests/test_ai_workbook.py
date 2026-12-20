@@ -28,13 +28,11 @@ def library_path(monkeypatch):
     monkeypatch.setitem(sys.modules, "gigachat", None)
 
 
-@pytest.mark.parametrize("layout", [2, 4])
-def test_persistable_input_preserves_age_edition_money_and_explicit_links(library_path, layout):
+def test_persistable_input_preserves_age_edition_money_and_explicit_links(library_path):
     application = application_from_ai_workbook(
-        workbook_bytes(layout),
+        workbook_bytes(),
         filename="synthetic.xlsx",
         mode="network",
-        age_group="adult",
     )
     assert application is not None
     saved = deepcopy(application.integration_input)
@@ -43,7 +41,7 @@ def test_persistable_input_preserves_age_edition_money_and_explicit_links(librar
     assert saved["diagnoses"][0]["recommendation_edition"] == "359_3"
     assert application.items[0].row_number == 3
     assert application.items[0].amount == Decimal("100.125")
-    assert len(saved["links"]) == (2 if layout == 2 else 3)
+    assert len(saved["links"]) == 3
     actual = prepare_integration_request(application, currency="EUR")
     assert actual.payload == saved  # Валюта книги, не настройка плоского Excel.
     application.items.reverse()
@@ -81,10 +79,11 @@ def test_invalid_books_have_safe_error_without_cell_contents(library_path, optio
     assert "Синтетический" not in str(caught.value)
 
 
-def test_form_cannot_silently_override_book_age_or_links(library_path):
+@pytest.mark.parametrize("age_group", ["adult", "child"])
+def test_form_cannot_supply_book_age_or_links(library_path, age_group):
     with pytest.raises(IntegrationUploadError):
         application_from_ai_workbook(
-            workbook_bytes(), filename="synthetic.xlsx", mode="network", age_group="child"
+            workbook_bytes(), filename="synthetic.xlsx", mode="network", age_group=age_group
         )
     with pytest.raises(IntegrationUploadError):
         application_from_ai_workbook(
@@ -104,6 +103,16 @@ def test_legacy_flat_input_does_not_need_ai(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("layout", [1, 2])
+def test_network_rejects_workbooks_without_all_four_sheets(library_path, layout):
+    if layout == 1:
+        content = Path("data/demo/correct.xlsx").read_bytes()
+    else:
+        content = workbook_bytes(layout)
+    with pytest.raises(IntegrationUploadError, match="Диагнозы.*Связи"):
+        application_from_ai_workbook(content, filename="synthetic.xlsx", mode="network")
+
+
 def test_money_type_preserves_three_decimals_and_legacy_scale():
     kind = ExactAmount()
     dialect = default.DefaultDialect()
@@ -111,10 +120,9 @@ def test_money_type_preserves_three_decimals_and_legacy_scale():
     assert str(kind.process_result_value(Decimal("200"), dialect)) == "200.00"
 
 
-@pytest.mark.parametrize("layout", [2, 4])
-def test_book_passes_actual_worker_protocol_without_network(library_path, monkeypatch, layout):
+def test_book_passes_actual_worker_protocol_without_network(library_path, monkeypatch):
     application = application_from_ai_workbook(
-        workbook_bytes(layout),
+        workbook_bytes(),
         filename="synthetic.xlsx",
         mode="network",
     )

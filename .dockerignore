@@ -16,4 +16,8 @@ dist
 !data/demo/*.xlsx
 /certs
 /.local
+/ai/.local
+/ai/.env
+/ai/.env.*
+/excel_results
 **/~$*

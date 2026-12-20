@@ -365,7 +365,6 @@ def test_generation_schema_limits_output_to_complete_allowed_claims(sdk_wire, wi
 
 
 def test_timeout_diagnostic_preserves_transport_type_not_message_or_credentials(sdk_wire):
-    from llm_rag.excel_scenario import CallCounter
     raw, _, _, _, payload = generate()
     def handler(request):
         if request.url.path == '/api/v2/oauth':
@@ -373,10 +372,9 @@ def test_timeout_diagnostic_preserves_transport_type_not_message_or_credentials(
         raise httpx.ReadTimeout('SECRET arbitrary server text', request=request)
     sdk_wire.handler = handler
     with make_provider() as provider:
-        counted = CallCounter(provider)
         with pytest.raises(ProviderError, match='GIGACHAT_TIMEOUT'):
-            counted.generate(payload)
-        diagnostic = counted.stats['diagnostics'][0]
+            provider.generate(payload)
+        diagnostic = provider.last_diagnostic
         assert diagnostic['code'] == 'GIGACHAT_TIMEOUT'
         assert diagnostic['stage'] == 'provider_request'
         assert 'ReadTimeout' in diagnostic['exception_chain']

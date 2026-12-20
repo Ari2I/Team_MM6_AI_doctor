@@ -3,16 +3,12 @@ import type { DragEvent, FormEvent } from 'react'
 
 type Props = {
   file: File | null
-  diagnoses: string
-  ageGroup: string
   busy: boolean
   onChoose: (file: File | null) => void
-  onDiagnoses: (value: string) => void
-  onAgeGroup: (value: string) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }
 
-export function UploadForm({ file, diagnoses, ageGroup, busy, onChoose, onDiagnoses, onAgeGroup, onSubmit }: Props) {
+export function UploadForm({ file, busy, onChoose, onSubmit }: Props) {
   const [dragging, setDragging] = useState(false)
   const [dropError, setDropError] = useState('')
 
@@ -45,25 +41,8 @@ export function UploadForm({ file, diagnoses, ageGroup, busy, onChoose, onDiagno
     </label>
     {dropError && <p className="field-error" role="alert">{dropError}</p>}
     <p className="hint">
-      Поддерживаются обычная таблица на первом листе и AI-книга с листами «Заявка», «Покупки»
-      либо «Заявка», «Диагнозы», «Покупки», «Связи». Для AI-книги используйте согласованный шаблон.
+      Загрузите XLSX с четырьмя листами «Заявка», «Диагнозы», «Покупки» и «Связи».
     </p>
-
-    <div className="upload-fields">
-      <label className="field">Дополнительные диагнозы (необязательно, по одному на строку)
-        <textarea rows={3} value={diagnoses} onChange={event => onDiagnoses(event.target.value)}
-          placeholder="J45.9 Бронхиальная астма"/>
-        <small>Для обычной таблицы укажите код МКБ-10 вместе с названием. Для AI-книги оставьте поле пустым: диагнозы и связи берутся из книги.</small>
-      </label>
-      <label className="field">Возрастная группа для выбора рекомендаций
-        <select value={ageGroup} onChange={event => onAgeGroup(event.target.value)}>
-          <option value="">Не указана</option>
-          <option value="adult">Взрослые</option>
-          <option value="child">Дети</option>
-        </select>
-        <small>Если возраст указан в AI-книге, группу можно оставить неуказанной. Противоречащие значения не принимаются.</small>
-      </label>
-    </div>
 
     <div className="upload-footer">
       <button className="button primary" type="submit" disabled={!file || busy}>

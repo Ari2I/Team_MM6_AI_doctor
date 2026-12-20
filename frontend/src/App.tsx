@@ -8,8 +8,6 @@ import { UploadForm } from './components/UploadForm'
 
 export function App() {
   const [file, setFile] = useState<File | null>(null)
-  const [diagnoses, setDiagnoses] = useState('')
-  const [ageGroup, setAgeGroup] = useState('')
   const [result, setResult] = useState<ApplicationCard | null>(null)
   const [issues, setIssues] = useState<Issue[]>([])
   const [busy, setBusy] = useState(false)
@@ -60,12 +58,7 @@ export function App() {
     event.preventDefault()
     if (!file) return
     setResult(null)
-    void request(signal => uploadApplication(
-      file,
-      diagnoses.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
-      signal,
-      ageGroup,
-    ))
+    void request(signal => uploadApplication(file, signal))
   }
 
   // ---- Дальше только то, что видит пользователь. ----
@@ -86,8 +79,7 @@ export function App() {
         <p>Загрузите Excel-заявку: система сопоставит купленные препараты с диагнозом и подготовит подсказки для комиссии. Анализ носит рекомендательный характер, решение принимает человек.</p>
       </section>}
 
-      {!result && !busy && <UploadForm file={file} diagnoses={diagnoses} ageGroup={ageGroup} busy={busy}
-        onChoose={choose} onDiagnoses={setDiagnoses} onAgeGroup={setAgeGroup} onSubmit={submit}/>}
+      {!result && !busy && <UploadForm file={file} busy={busy} onChoose={choose} onSubmit={submit}/>}
 
       {busy && !result && <Loading/>}
       {hasError && <ErrorBox message={message} issues={issues}/>}

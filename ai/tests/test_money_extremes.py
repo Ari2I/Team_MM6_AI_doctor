@@ -70,7 +70,7 @@ def test_xlsx_purchase_amount_boundaries(tmp_path, source, amount, valid):
 
 
 @pytest.mark.parametrize("source,sheet", [
-    ("excel_input/01_Подходящие_препараты.xlsx", "sheet2.xml"),
+    ("excel_input/01_Подходящие_препараты.xlsx", "sheet3.xml"),
     ("excel_cases/multidiagnosis_20261117/input/single.xlsx", "sheet3.xml"),
 ])
 def test_excel_checks_numeric_cell_before_float_rounding(tmp_path, source, sheet):

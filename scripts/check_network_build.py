@@ -37,7 +37,15 @@ def check_settings() -> None:
     settings = AISettings()
     if not settings.backend_revision or not settings.library_revision:
         raise BuildCheckError("BUILD_REVISIONS")
-    if os.environ.get("GIGACHAT_SCOPE") not in {"GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}:
+    generation_scope = os.environ.get("GIGACHAT_SCOPE")
+    embedding_scope = os.environ.get("GIGACHAT_EMBEDDING_SCOPE") or generation_scope
+    corporate = {"GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}
+    generation_scopes = (
+        corporate | {"GIGACHAT_API_PERS"}
+        if os.environ.get("GIGACHAT_MODEL") == "GigaChat-2-Pro"
+        else corporate
+    )
+    if generation_scope not in generation_scopes or embedding_scope not in corporate:
         raise BuildCheckError("SCOPE")
     if os.environ.get("RAG_DATA_DIR") != str(DATA_DIR):
         raise BuildCheckError("DATA_PATH")

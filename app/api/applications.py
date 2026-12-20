@@ -173,7 +173,8 @@ def _card(application: Application, session: Session | None = None) -> Applicati
     response_model=ApplicationCard,
     status_code=status.HTTP_201_CREATED,
     summary="Загрузить и проанализировать заявку",
-    description="Принять XLSX-заявку, проверить её и вернуть сохранённую карточку анализа.",
+    description="Принять XLSX-заявку, проверить её и вернуть сохранённую карточку анализа. "
+    "В сетевом режиме книга содержит листы «Заявка», «Диагнозы», «Покупки» и «Связи».",
     responses={422: {"model": APIErrors, "description": "Ошибки файла или полей заявки"}},
 )
 def create_application(
@@ -182,12 +183,13 @@ def create_application(
     diagnoses: Annotated[
         list[str] | None,
         Form(
-            description="Диагнозы; повторите поле для каждого значения",
+            description="Диагнозы для технических режимов template/offline",
             examples=[["Учебный диагноз 01"]],
         ),
     ] = None,
     age_group: Annotated[
-        str | None, Form(description="Возрастная группа: adult или child; необязательно")
+        str | None,
+        Form(description="Возрастная группа adult/child для технических режимов template/offline"),
     ] = None,
 ) -> ApplicationCard | JSONResponse:
     started = monotonic()
