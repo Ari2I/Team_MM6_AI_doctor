@@ -96,8 +96,10 @@ unauthorized`. Запросы без CSRF или с неверным Origin до
 curl --silent --cookie /tmp/a4.cookies \
   'http://127.0.0.1:8001/auth/audit?limit=20&action=account.created'
 
+FROM='2026-01-01T00:00:00Z'
+TO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 curl --silent --cookie /tmp/a4.cookies \
-  'http://127.0.0.1:8001/auth/audit/export?from=2026-01-01T00:00:00Z&to=2026-12-31T00:00:00Z&limit=1000' \
+  "http://127.0.0.1:8001/auth/audit/export?from=$FROM&to=$TO&limit=1000" \
   -H 'Accept: application/x-ndjson' -o /tmp/a4-audit.jsonl
 ```
 
