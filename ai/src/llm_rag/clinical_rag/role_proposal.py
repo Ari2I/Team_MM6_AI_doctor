@@ -16,6 +16,10 @@ from .role_pilot import EvidencePack, PUBLIC_PROMPT, Vote
 
 VERSION = "ml2-pro-role.1"
 _POPULATION = re.compile(r" у (?:детей|взрослых|детей и взрослых|взрослых и детей)$")
+_SUBJECT_CONFLICT = re.compile(
+    r"\b(?:друг\w* диагноз\w*|отвергнут\w*|снят\w*|опровергнут\w*)\b"
+    r"|(?:[.,;] *|\bдиагноз\s+)(?:исключен\w*|не подтвер[дж]\w*|под вопросом)\b"
+)
 _NEGATIVE = re.compile(
     r"\b(?:не\s+(?:рекоменду|рекомендован|показан|следует|назнача)|противопоказ|запрещ|нецелесообраз)", re.I
 )
@@ -35,6 +39,7 @@ def fingerprint(parent):
         parent,
         PUBLIC_PROMPT,
         Vote.model_json_schema(),
+        _SUBJECT_CONFLICT.pattern,
         _NEGATIVE.pattern,
         _SUPPORT.pattern,
         _OPTIONAL.pattern,
@@ -43,14 +48,12 @@ def fingerprint(parent):
 
 
 def has_subject(diagnosis, edition, aliases):
-    """Match the actual subject, not a mention in the history or a secondary clause."""
+    """Проверить название в начале записи и исключить явное опровержение диагноза во всём тексте."""
     text = _key(diagnosis.name)
-    if _CODE.search(text) or "?" in text:
+    if _CODE.search(text) or "?" in text or _SUBJECT_CONFLICT.search(text):
         return False
     first = re.split(r"[.;,\n]", text, maxsplit=1)[0].strip()
-    if _UNSAFE.search(first) or re.search(r"\b(?:отвергнут|снят|опровергнут)\w*", text):
-        return False
-    if re.search(r"[,;.] *(?:диагноз )?(?:исключен|не подтвержден|под вопросом)", text):
+    if _UNSAFE.search(first):
         return False
     for name in _names(edition, diagnosis.icd10, aliases):
         term = _POPULATION.sub("", name)

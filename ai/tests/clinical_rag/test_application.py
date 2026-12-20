@@ -247,9 +247,23 @@ def managed(sample, tmp_path, monkeypatch):
         def request_limits(self, **kwargs):
             return nullcontext()
 
-        def complete_json(self, data, *args):
+        def complete_json(self, data, instructions, schema):
+            from llm_rag.clinical_rag.role_pilot import PUBLIC_PROMPT
+
             calls.append(data["inn"])
             public_payloads.append(data)
+            if instructions == PUBLIC_PROMPT:
+                ref = next(
+                    (f["fragment_id"] for f in data["fragments"]
+                     if f["text"] == "Кетопрофен рекомендуется для лечения заболевания."),
+                    None,
+                )
+                return dict(
+                    category="А" if ref else "СВЕРКА",
+                    refs=[ref] if ref else [],
+                    conditions=[],
+                    reason="Прямое назначение." if ref else "Нет прямого назначения.",
+                )
             if data["inn"] == "Кетопрофен":
                 ref = next(
                     (
@@ -320,20 +334,53 @@ def test_managed_facade(managed):
 
 
 @pytest.mark.parametrize("name", [
-    "Рецидивирующая мигрень", "Мигрень; бронхита нет",
-    "Мигрень, жалобы усиливаются к вечеру", "Тяжёлая эпизодическая мигрень с головокружением",
+    "Мигрень. После обследования диагноз исключён.",
+    "Мигрень, диагноз не подтвердился.",
+    "Мигрень, диагноз не подтверждён.",
+    "Мигрень. Установлен другой диагноз.",
 ])
-def test_local_qualifiers_only_prepare_manual_review(managed, name):
+def test_rejected_diagnosis_cannot_get_a_public_role(managed, name):
     from llm_rag.integration import analyze_request
 
     request, options, calls, payloads = managed
     request.diagnoses[0].name = name
-    # Exercise the prepared-pair cache for two purchases of the same INN.
-    request.purchases[2].name = request.purchases[0].name
     result = analyze_request(request, options=options)
     assert not calls and not payloads
+    assert len(result.pairs) == 3
+    assert all("DIAGNOSIS_MISMATCH" in p.reasons and p.decision.proposed_category is None for p in result.pairs)
+
+
+@pytest.mark.parametrize("name", [
+    "Рецидивирующая мигрень", "Мигрень; бронхита нет",
+    "Мигрень, жалобы усиливаются к вечеру", "Тяжёлая эпизодическая мигрень с головокружением",
+])
+@pytest.mark.parametrize("roles", [True, False], ids=["default", "manual"])
+def test_local_qualifiers_respect_role_policy(managed, name, roles, monkeypatch):
+    from llm_rag.clinical_rag import sync
+    from llm_rag.integration import analyze_request
+
+    if not roles:
+        _, cfg = sync.config()
+        monkeypatch.setitem(cfg, "RAG_ROLE_PROPOSALS", "0")
+    request, options, calls, payloads = managed
+    request.diagnoses[0].name = name
+    # Две покупки с одинаковым МНН используют одну подборку.
+    request.purchases[2].name = request.purchases[0].name
+    result = analyze_request(request, options=options)
     assert result.request.diagnoses[0].name == name
     assert len(result.pairs) == 3
+    if roles:
+        assert calls == ["Кетопрофен"]
+        assert payloads[0]["diagnosis"] == "Мигрень"
+        assert name not in json.dumps(payloads, ensure_ascii=False)
+        assert [p.decision.proposed_category for p in result.pairs] == ["А", None, "А"]
+        for pair in result.pairs:
+            assert pair.decision.requires_review and "NEEDS_REVIEW" in pair.reasons
+            assert pair.evidence_status == "INSUFFICIENT_DATA"
+        assert result.pairs[0].citations == result.pairs[2].citations
+        assert result.pairs[0].citations[0].quote == "Кетопрофен рекомендуется для лечения заболевания."
+        return
+    assert not calls and not payloads
     assert all("NEEDS_REVIEW" in p.reasons and p.decision.proposed_category is None for p in result.pairs)
     assert result.pairs[0].staff_actions == result.pairs[2].staff_actions
     action = result.pairs[0].staff_actions[0]
