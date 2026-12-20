@@ -282,6 +282,23 @@ def require_admin_context(
 
 AdminContext = Annotated[tuple[AuthService, User, UserSession], Depends(require_admin_context)]
 
+AUDIT_READ_CAPABILITY = "audit:read"
+
+
+def require_capability_context(
+    context: Annotated[tuple[AuthService, User, UserSession], Depends(get_current_context)],
+    capability: str = AUDIT_READ_CAPABILITY,
+) -> tuple[AuthService, User, UserSession]:
+    service, user, item = context
+    if capability == AUDIT_READ_CAPABILITY and user.role != UserRole.ADMIN:
+        raise AuthServiceError("forbidden", "Недостаточно прав.", 403)
+    if user.must_change_password:
+        raise AuthServiceError("must_change_password", "Сначала смените временный пароль.", 403)
+    return service, user, item
+
+
+AuditContext = Annotated[tuple[AuthService, User, UserSession], Depends(require_capability_context)]
+
 
 def _admin_service(service: AuthService) -> AdminAccountService:
     return AdminAccountService(service.settings, service.passwords)
@@ -706,7 +723,7 @@ def revoke_user_sessions(
 @router.get("/audit", response_model=AuditEventPage)
 def read_audit(
     session: DB,
-    context: AdminContext,
+    context: AuditContext,
     from_time: datetime | None = Query(None, alias="from"),  # noqa: B008
     to_time: datetime | None = Query(None, alias="to"),  # noqa: B008
     action: str | None = Query(None, max_length=64),
@@ -748,7 +765,7 @@ def read_audit(
 @router.get("/audit/export", response_class=StreamingResponse, response_model=None)
 def export_audit(
     session: DB,
-    context: AdminContext,
+    context: AuditContext,
     from_time: datetime | None = Query(None, alias="from"),  # noqa: B008
     to_time: datetime | None = Query(None, alias="to"),  # noqa: B008
     limit: int = Query(1000, ge=1, le=10000),  # noqa: B008
