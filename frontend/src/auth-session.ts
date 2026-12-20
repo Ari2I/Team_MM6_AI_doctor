@@ -47,6 +47,7 @@ export function resetSession(csrf = '') {
   lifetime = new AbortController()
   token = csrf
 }
+export function cancelWork() { resetSession(token) }
 export function sessionSignal() { return lifetime.signal }
 
 export function connectSession(onExpired: () => void, onPasswordRequired: () => void) {
