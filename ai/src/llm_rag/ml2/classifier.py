@@ -101,6 +101,7 @@ class ClassificationResult:
     review_reason: str | None = None
     policy_version: str = _RULES.policy_version
     model_assessment: Assessment | None = None
+    grounds: tuple[dict, ...] = ()
 
 
 class InvalidModelResponse(ValueError):
@@ -151,6 +152,34 @@ def _citation(fragment: EvidenceFragment, quote: str) -> Citation:
                     fragment.version, fragment.url, fragment.location, quote, fragment.copy_url)
 
 
+def _named_group_support(request, citation, rule, source_quotes):
+    """Дословная связка двух предложений с полным названием одной группы."""
+    # Do not infer a class from similar names, a list of purchases or a Lite hint.
+    # Require the exact INN as subject and an explicit, unqualified definition.
+    name = re.escape(inn_key(request.inn)).replace(r"\ ", r"\s+")
+    membership = re.compile(
+        rf"(?:препарат\s+)?{name}\s*[*#]*\s+(?:относится|принадлежит)\s+к\s+группе\s+"
+        r"([а-яё-]{3,48}(?:\s+[а-яё-]{3,48}){1,7})(?:\s+\([а-яёa-z0-9-]{2,12}\))?\.?",
+        re.I,
+    )
+    anchor = " ".join(citation.quote.casefold().replace("ё", "е").split())
+    for fragment, quote in source_quotes:
+        found = membership.fullmatch(quote.casefold().replace("ё", "е").strip())
+        if not found:
+            continue
+        term = " ".join(found[1].split())
+        if re.search(r"\b(?:кроме|только|при|если|для|или|после|когда|исключая)\b", term):
+            continue
+        target = r"препараты группы " + re.escape(term)
+        action = r"(?:не )?рекомендуются"
+        if re.fullmatch(
+            rf"(?:{target} {action}|{action} {target})(?: (?:для|при|в качестве) [^,;:!?+.]+)?\.?",
+            anchor,
+        ) and _role_supported(term, citation.quote, rule):
+            return (_citation(fragment, quote),)
+    return ()
+
+
 def _group_support(request: ClassificationRequest, citation: Citation, rule) -> tuple[Citation, ...]:
     """Связать группу с МНН только явной разметкой того же источника и редакции.
 
@@ -162,8 +191,6 @@ def _group_support(request: ClassificationRequest, citation: Citation, rule) -> 
     groups = [group for group in re.findall(
         r"(?<!\w)[А-ЯA-Z][А-ЯA-Z0-9]{2,11}(?!\w)", citation.quote
     ) if _role_supported(group, citation.quote, rule)]
-    if not groups:
-        return ()
     source_quotes = [
         (fragment, quote)
         for fragment in request.fragments
@@ -204,7 +231,7 @@ def _group_support(request: ClassificationRequest, citation: Citation, rule) -> 
                 if drug_code and canonical_code(drug_code[1]).startswith(prefix):
                     return tuple(dict.fromkeys((_citation(definition, definition_quote),
                                                 _citation(fragment, quote))))
-    return ()
+    return _named_group_support(request, citation, rule, source_quotes)
 
 
 def _quote_options(text: str) -> list[str]:

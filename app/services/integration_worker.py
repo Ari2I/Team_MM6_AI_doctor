@@ -1,4 +1,4 @@
-"""Изолированный worker целой заявки. Текущим HTTP-анализом пока не вызывается."""
+"""Изолированный обработчик заявки для HTTP-анализа через IntegrationWorkerClient."""
 
 from __future__ import annotations
 

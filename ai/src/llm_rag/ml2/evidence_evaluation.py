@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 
-from .classifier import Assessment, ClassificationStatus
+from llm_rag.providers.base import ProviderError
+
+from .classifier import Assessment, ClassificationRequest, ClassificationStatus, InvalidModelResponse
 from .evidence_selection import evidence_bundles, fragment_key, pack_evidence, rank_bundles
 
 
@@ -12,6 +14,10 @@ def evaluate_packets(*, fragments, inn, diagnosis, context, limits, evaluate, co
     `evaluate` still resolves the registry and validates each model response.
     A retry keeps the actual conditions and never supplies a desired assessment.
     """
+    pro = limits.get("pro", False)
+    if pro:
+        from .pro_evidence import merge_claims, parse_claims, pro_prompt
+
     bundles = rank_bundles(
         evidence_bundles(fragments, inn, diagnosis, context, limits.get("checkpoint")),
         limits.get("similarities"),
@@ -21,12 +27,53 @@ def evaluate_packets(*, fragments, inn, diagnosis, context, limits, evaluate, co
         inn=inn,
         diagnosis=diagnosis,
         context=context,
-        max_context_bytes=limits["max_context_bytes"],
+        max_context_bytes=min(limits["max_context_bytes"], 24000) if pro else limits["max_context_bytes"],
+        **({"format_prompt": pro_prompt, "max_fragments": 12} if pro else {}),
     )
     # A source that contains no provable role is still passed to the classifier.
     # No source text and no model response are written to diagnostics or logs.
     if not packets:
         packets = (tuple(fragments),)
+    if pro and fragments:
+        base = evaluate((), None)
+        if base.rule_applied:
+            return base
+        classification = base.classification
+        request = ClassificationRequest(classification.request_id, classification.item_id,
+                                        diagnosis, inn, fragments, context)
+        claims, failures = [], []
+        checkpoint = limits.get("checkpoint")
+        for packet in packets:
+            if checkpoint:
+                checkpoint()
+            scoped = replace(request, fragments=packet)
+            system, payload = pro_prompt(scoped)
+            try:
+                response = complete(system, payload)
+            except Exception as error:
+                if checkpoint:
+                    checkpoint()
+                code = error.args[0] if isinstance(error, ProviderError) and len(error.args) == 1 else None
+                reason = {
+                    "GIGACHAT_PAYMENT_REQUIRED": "GigaChat вернул HTTP 402 при запросе Pro на настроенном доступе.",
+                    "GIGACHAT_RATE_LIMIT": "GigaChat ограничил частоту запросов Pro. Повторите проверку позже.",
+                    "GIGACHAT_INCOMPLETE_COMPLETION": "GigaChat вернул неполный разбор Pro.",
+                    "GIGACHAT_TIMEOUT": "Pro не ответил за отведённое время.",
+                }.get(code, "Не удалось получить разбор Pro.")
+                failures.append((ClassificationStatus.PROVIDER_ERROR, reason))
+                break
+            if checkpoint:
+                checkpoint()
+            try:
+                claims.extend(parse_claims(scoped, response))
+            except InvalidModelResponse as error:
+                failures.append((ClassificationStatus.INVALID_RESPONSE, str(error)))
+                break
+        result = merge_claims(request, claims, failures)
+        return replace(base, classification=replace(
+            result, registry_citations=classification.registry_citations,
+            candidate_mnns=classification.candidate_mnns,
+        ))
     evaluated, initial, retries = [], [], 0
     for packet in packets:
         if limits.get("checkpoint"):

@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from tests.helpers import ROOT
-from llm_rag.excel_scenario import read_card
+from llm_rag.integration_excel import read_integration_bytes, read_integration_card
 from llm_rag.ml2 import clinicalrecs as cr
 
 
@@ -34,7 +34,7 @@ def test_stale_dimensions_do_not_drop_purchases():
     with ZipFile(path) as source, ZipFile(content, 'w') as target:
         for item in source.infolist():
             raw = source.read(item.filename)
-            if item.filename == 'xl/worksheets/sheet2.xml':
+            if item.filename == 'xl/worksheets/sheet3.xml':
                 tree = ET.fromstring(raw)
                 dim = tree.find(ns + 'dimension')
                 if dim is None:
@@ -43,9 +43,9 @@ def test_stale_dimensions_do_not_drop_purchases():
                 dim.set('ref', 'A1:F2')
                 raw = ET.tostring(tree)
             target.writestr(item, raw)
-    actual = read_card(path, content=content.getvalue()).request
-    assert len(actual.items) == 2
-    assert sum(i.original.amount for i in actual.items) == 950
+    actual = read_integration_bytes(content.getvalue())
+    assert len(actual.purchases) == 2
+    assert sum(purchase.amount for purchase in actual.purchases) == 950
 
 
 def catalog_html():
@@ -120,9 +120,20 @@ def test_short_positive_evidence_does_not_hide_oversized_negative(short_count):
 def test_oversized_source_is_processing_error_not_no_evidence():
     from datetime import date
     from types import SimpleNamespace
+    from llm_rag.contracts import AnalysisRequest
     from llm_rag.ml2.registry import RegistrySnapshot, RegistryEntry, RegistrySource
     from llm_rag.ml2.pipeline import ML2Pipeline
-    card = read_card(ROOT / 'excel_input/01_Подходящие_препараты.xlsx')
+    from tests.helpers import item_data
+
+    card = read_integration_card(ROOT / 'excel_input/01_Подходящие_препараты.xlsx')
+    diagnosis = card.diagnoses[0]
+    item = item_data()
+    item['original']['trade_name'] = card.purchases[0].name
+    item['original']['dosage'] = card.purchases[0].dosage
+    request = AnalysisRequest.model_validate(dict(
+        schema_version='1.0', request_id=card.request_id, diagnosis=diagnosis.name,
+        context={'icd10': diagnosis.icd10}, items=[item],
+    ))
     source = RegistrySource(title='Учебный реестр', url='https://grls.rosminzdrav.ru/GRLS.aspx',
         version='1', location='строка 1', retrieved_at=date(2026, 11, 12), quote='Учебная запись.')
     registry = RegistrySnapshot(version='test', as_of=date(2026, 11, 12), registrations=(
@@ -133,5 +144,5 @@ def test_oversized_source_is_processing_error_not_no_evidence():
         population=rec.population, icd10=rec.icd10, page_url=rec.page_url, primary_url=rec.primary_url)
     sources = SimpleNamespace(candidates=lambda *a: (candidate,),
         load=lambda _: cr.CachedRecommendation(rec, 'FRESH_CACHE', datetime.now(UTC).isoformat()))
-    batch = ML2Pipeline(registry, sources=sources).run(card.request)
+    batch = ML2Pipeline(registry, sources=sources).run(request)
     assert batch.evaluations[0].classification.status == 'SOURCE_ERROR'

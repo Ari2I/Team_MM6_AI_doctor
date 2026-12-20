@@ -10,17 +10,20 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import httpx
 from llm_rag.integration import analyze_request
-from llm_rag.integration_excel import read_integration_card, write_integration_report
+from llm_rag.integration_excel import WorkbookFormatError, read_integration_card, write_integration_report
 
 
 def check_card(source: Path, output: Path) -> int:
     try:
         request = read_integration_card(source)
+    except WorkbookFormatError as error:
+        print(f"{source.name}: {error}", file=sys.stderr)
+        return 2
     except (ValueError, OSError) as error:
         print(f"{source.name}: ошибка чтения XLSX ({type(error).__name__}).", file=sys.stderr)
         return 2
     try:
-        result = analyze_request(request, verify_ssl_certs=True)
+        result = analyze_request(request, verify_ssl_certs=False)
         write_integration_report(result, output)
     except (ValueError, OSError, httpx.HTTPError) as error:
         print(
@@ -52,7 +55,7 @@ def check_card(source: Path, output: Path) -> int:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "input", nargs="?", type=Path, help="Одна XLSX. По умолчанию все XLSX из excel_input."
+        "input", nargs="?", type=Path, help="Четырёхлистовой XLSX. По умолчанию все XLSX из excel_input."
     )
     parser.add_argument("--output", type=Path, help="Каталог результатов. По умолчанию excel_results.")
     args = parser.parse_args(argv)

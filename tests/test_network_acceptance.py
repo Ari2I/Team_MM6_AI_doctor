@@ -218,14 +218,17 @@ def test_control_copies_public_form_and_marks_test_numbers(tmp_path):
         entry=entry,
         registry_version="synthetic-1",
     )
-    from app.services.excel_parser import parse_excel
-    from app.services.validator import validate_parse_result
+    from app.services.integration_upload import application_from_ai_workbook
 
-    parsed = parse_excel((folder / "control.xlsx").read_bytes())
-    assert validate_parse_result(parsed, []).is_valid
-    assert len(parsed.items) == 1
-    assert parsed.items[0].dosage == entry.form
-    assert parsed.items[0].quantity == 1 and parsed.items[0].amount == 1000
+    application = application_from_ai_workbook(
+        (folder / "control.xlsx").read_bytes(), filename="control.xlsx", mode="network"
+    )
+    assert len(application.items) == 1
+    assert application.items[0].dosage == entry.form
+    assert application.items[0].quantity == 1 and application.items[0].amount == 1000
+    diagnosis = application.integration_input["diagnoses"][0]
+    assert diagnosis["conditions"]["age_group"] == "adult"
+    assert diagnosis["recommendation_edition"] == "7_2"
     policy = json.loads((folder / "network-terms.json").read_text())
     assert policy["diagnosis_aliases"] == [
         dict(name="J45.9 Синтетический диагноз", icd10="J45.9", edition="7_2")
@@ -314,7 +317,8 @@ def test_upload_then_read_only_get_without_reanalysis(tmp_path):
     def handler(request):
         calls.append((request.method, request.url.path))
         if request.method == "POST":
-            assert b"age_group" in request.content
+            assert b'name="file"' in request.content
+            assert b'name="age_group"' not in request.content
             return httpx.Response(201, json=card)
         if request.url.path.endswith("report.xlsx"):
             return httpx.Response(200, content=excel.getvalue())

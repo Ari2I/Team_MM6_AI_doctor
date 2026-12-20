@@ -15,6 +15,11 @@ API = "https://apicr.minzdrav.gov.ru/API.ashx"
 POPULATIONS = {1: "Взрослые", 2: "Дети", 3: "Взрослые, дети"}
 
 
+def parse_passport_codes(value: str) -> tuple[str, ...]:
+    """Разобрать список кодов МКБ-10 из паспорта редакции КР."""
+    return tuple(code for part in re.split(r"[,/]", value) if (code := part.strip()))
+
+
 def _get(operation, *, deadline, **params):
     with httpx.stream("GET", API, params={"op": operation, **params}, timeout=source_timeout(deadline, 45)) as response:
         response.raise_for_status()
@@ -124,7 +129,7 @@ class ClinicalSources:
             edition,
             data["publish_date"][:4],
             population,
-            tuple(x.strip() for x in data["mkb"].split(",")),
+            parse_passport_codes(data["mkb"]),
             "действует",
             data["apply_status"],
             "Рубрикатор Минздрава",

@@ -231,11 +231,14 @@ def rank_bundles(bundles, similarities=None):
     )
 
 
-def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fragments=20):
+def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fragments=20,
+                  format_prompt=prompt_for):
     """Pack all bundles. A bundle is never split or silently discarded."""
     packets = []
     active = {}
-    covered = set()
+    # A model only sees one packet at a time. An earlier occurrence of
+    # each member separately does not cover a new combination of them.
+    locations = {}
     active_priority = None
 
     def fits(members):
@@ -246,7 +249,7 @@ def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fr
             values = tuple(members.values())
             if len({f.fragment_id for f in values}) != len(values):
                 values = tuple(replace(f, fragment_id=f"source-fragment-{i}") for i, f in enumerate(values))
-            _, payload = prompt_for(
+            _, payload = format_prompt(
                 ClassificationRequest(
                     "selection",
                     "pair",
@@ -262,12 +265,15 @@ def pack_evidence(bundles, *, inn, diagnosis, context, max_context_bytes, max_fr
 
     for bundle in bundles:
         addition = {fragment_key(f): f for f in bundle.fragments}
-        if set(addition) <= covered:
+        if not addition or addition.keys() <= active.keys():
+            continue
+        if set.intersection(*(locations.get(key, set()) for key in addition)):
             continue
         merged = active | addition
         if active and (not fits(merged) or (active_priority == 0) != (bundle.priority == 0)):
             packets.append(tuple(active.values()))
-            covered.update(active)
+            for key in active:
+                locations.setdefault(key, set()).add(len(packets) - 1)
             active = {}
             merged = addition
         if not fits(merged):

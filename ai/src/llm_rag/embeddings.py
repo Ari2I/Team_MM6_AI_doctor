@@ -224,7 +224,13 @@ def corpus_embedder(
     def factory():
         from llm_rag.providers.gigachat import GigaChatProvider
 
-        scope = settings.get("GIGACHAT_SCOPE") or "GIGACHAT_API_B2B"
+        credentials = settings.get("GIGACHAT_EMBEDDING_CREDENTIALS")
+        access_token = settings.get("GIGACHAT_EMBEDDING_ACCESS_TOKEN")
+        embedding_scope = settings.get("GIGACHAT_EMBEDDING_SCOPE")
+        dedicated = bool(credentials or access_token or embedding_scope)
+        scope = embedding_scope or (
+            "GIGACHAT_API_B2B" if dedicated else settings.get("GIGACHAT_SCOPE") or "GIGACHAT_API_B2B"
+        )
         if scope not in {"GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}:
             raise EmbeddingError("Эмбеддинги требуют корпоративного scope.")
 
@@ -236,8 +242,8 @@ def corpus_embedder(
                 return self._client.embeddings(texts, model=model)
 
         return Transport(
-            credentials=settings.get("GIGACHAT_CREDENTIALS"),
-            access_token=settings.get("GIGACHAT_ACCESS_TOKEN"),
+            credentials=credentials if dedicated else settings.get("GIGACHAT_CREDENTIALS"),
+            access_token=access_token if dedicated else settings.get("GIGACHAT_ACCESS_TOKEN"),
             scope=scope,
             enabled=True,
             verify_ssl_certs=verify_ssl_certs,

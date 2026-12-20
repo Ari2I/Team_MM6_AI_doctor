@@ -13,8 +13,8 @@ _AMOUNT = TypeAdapter(PurchaseMoney)
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
-def numeric_cells(sheet, max_rows, columns):
-    """Вернуть номера строк, столбцов и исходную запись выбранных числовых ячеек."""
+def check_numeric_amounts(sheet, max_rows):
+    """Проверить числовые суммы по исходным значениям XML до преобразования в float."""
     # ReadOnlyWorksheet уже разрешила связь листа с его файлом внутри архива.
     with sheet._get_source() as source:
         row_number = 0
@@ -29,24 +29,17 @@ def numeric_cells(sheet, max_rows, columns):
             for cell in element.iterfind(_MAIN + "c"):
                 coordinate = cell.get("r")
                 column = coordinate_to_tuple(coordinate)[1] if coordinate else column + 1
-                if column not in columns or cell.get("t", "n") != "n":
+                if column != 5 or cell.get("t", "n") != "n":
                     continue
                 raw = cell.findtext(_MAIN + "v")
-                if raw:
-                    yield row_number, column, raw
+                if not raw:
+                    continue
+                if len(raw) > 32:
+                    raise ValueError("Слишком длинная числовая запись суммы в XLSX.")
+                try:
+                    _AMOUNT.validate_python(Decimal(raw))
+                except (ValueError, InvalidOperation):
+                    raise ValueError(
+                        "Числовая сумма в XLSX выходит за пределы диапазона или точности."
+                    ) from None
             element.clear()
-
-
-def check_numeric_amounts(sheet, max_rows, *, legacy_quantities=None):
-    """Проверить суммы и при чтении двухлистовой книги сохранить точные количества."""
-    columns = (5,) if legacy_quantities is None else (4, 5)
-    for row_number, column, raw in numeric_cells(sheet, max_rows, columns):
-        if column == 4:
-            legacy_quantities[row_number] = raw
-            continue
-        if len(raw) > 32:
-            raise ValueError("Слишком длинная числовая запись суммы в XLSX.")
-        try:
-            _AMOUNT.validate_python(Decimal(raw))
-        except (ValueError, InvalidOperation):
-            raise ValueError("Числовая сумма в XLSX выходит за пределы диапазона или точности.") from None

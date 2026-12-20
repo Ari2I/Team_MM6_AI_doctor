@@ -7,6 +7,7 @@ from zipfile import ZipFile, BadZipFile
 from zlib import error as CompressionError
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import ValidationError
 
@@ -22,7 +23,33 @@ HEADERS = {
     "Связи": ["ID позиции", "ID диагноза"],
 }
 
-DIAGNOSIS_OPTIONAL_HEADERS = ("Возрастная группа", "Редакция КР")
+DIAGNOSIS_OPTIONAL_HEADERS = ("Возрастная группа", "Редакция КР", "Тяжесть заболевания", "Цель назначения")
+
+
+def _diagnosis_row(fields, headers, row):
+    values = dict(zip(headers, fields))
+    sources = {}
+    for key, header in (
+        ("age", "Возраст"), ("age_group", "Возрастная группа"), ("severity", "Тяжесть заболевания"),
+        ("purpose", "Цель назначения"),
+    ):
+        if values.get(header) is not None:
+            sources[key] = f"Диагнозы!{get_column_letter(headers.index(header) + 1)}{row}"
+    return dict(
+        diagnosis_id=fields[0], name=fields[1], icd10=fields[2],
+        conditions=dict(age_years=_decimal(fields[3]), age_group=values.get("Возрастная группа"),
+                        severity=values.get("Тяжесть заболевания"), purpose=values.get("Цель назначения"),
+                        source_cells=sources),
+        recommendation_edition=values.get("Редакция КР"),
+    )
+
+
+class WorkbookFormatError(ValueError):
+    """Расширение файла или набор листов не соответствует шаблону."""
+
+
+class WorkbookReadError(ValueError):
+    """Файл не удалось прочитать как книгу XLSX."""
 
 
 @dataclass(frozen=True, repr=False)
@@ -42,30 +69,37 @@ def _decimal(value):
 def read_integration_card(path: Path) -> IntegrationRequest:
     """Проверить файл до обработки; формулы, внешние ссылки и лишние поля не использовать."""
     path = Path(path)
+    if path.suffix.lower() != ".xlsx":
+        raise WorkbookFormatError("Загрузите файл с расширением .xlsx.")
     if path.stat().st_size > 10_000_000:
         raise ValueError("Размер XLSX превышает 10 МБ.")
     return read_integration_bytes(path.read_bytes())
 
 
 def read_integration_bytes(content: bytes) -> IntegrationRequest:
-    """The same parser for HTTP bytes and the standalone CLI; no temporary file."""
+    """Разобрать заявку из байтов без временного файла."""
     return read_integration_workbook(content).request
 
 
 def read_integration_workbook(content: bytes) -> IntegrationWorkbook:
+    return _validated_workbook(content)
+
+
+def _validated_workbook(content: bytes, *, extension=None) -> IntegrationWorkbook:
+    """Optional collector is private to the offline reviewer. Keep the public contract strict."""
     if len(content) > 10_000_000:
         raise ValueError("Размер XLSX превышает 10 МБ.")
     try:
-        return _read_content(Path("upload.xlsx"), content)
+        return _read_content(content, extension=extension)
     except (
         BadZipFile, CompressionError, EOFError, InvalidFileException, LookupError,
         NotImplementedError, OverflowError, SyntaxError, TypeError,
     ):
         # Общие строки и другие части книги могут читаться лениво при обходе листов.
-        raise ValueError("Не удалось прочитать структуру XLSX.") from None
+        raise WorkbookReadError("Не удалось прочитать структуру XLSX.") from None
 
 
-def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
+def _read_content(content: bytes, *, extension=None) -> IntegrationWorkbook:
     with ZipFile(BytesIO(content)) as archive:
         if sum(info.file_size for info in archive.infolist()) > 100_000_000:
             raise ValueError("Распакованный XLSX превышает 100 МБ.")
@@ -73,51 +107,12 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
             raise ValueError("Зашифрованные книги XLSX не поддерживаются.")
     book = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
-        if set(book.sheetnames) == {"Заявка", "Покупки"}:
-            from llm_rag.excel_scenario import read_card
-
-            card = read_card(path, content=content)
-            request = card.request
-            value = IntegrationRequest.model_validate(
-                dict(
-                    schema_version="integration-request.1",
-                    request_id=request.request_id,
-                    diagnoses=[
-                        dict(
-                            diagnosis_id=card.diagnosis_id,
-                            name=request.diagnosis,
-                            icd10=request.context.get("icd10"),
-                            recommendation_edition=request.context.get("recommendation_edition"),
-                            conditions={
-                                "age_years": request.context.get("age"),
-                                "age_group": {"Взрослые": "adult", "Дети": "child"}.get(
-                                    request.context.get("age_group"), request.context.get("age_group")),
-                            },
-                        )
-                    ],
-                    purchases=[
-                        dict(
-                            item_id=i.item_id,
-                            name=i.original.trade_name,
-                            dosage=i.original.dosage,
-                            quantity=str(i.original.quantity),
-                            amount=str(i.original.amount),
-                            currency=i.original.currency,
-                        )
-                        for i in request.items
-                    ],
-                    links=[dict(item_id=i.item_id, diagnosis_id=card.diagnosis_id) for i in request.items],
-                )
-            )
-            book["Покупки"].reset_dimensions()
-            rows = {row[0].value: index for index, row in enumerate(
-                book["Покупки"].iter_rows(min_row=2, max_col=1), 2) if row[0].value is not None}
-            return IntegrationWorkbook(value, rows)
         if set(book.sheetnames) != set(HEADERS):
-            raise ValueError("Нужны только листы Заявка, Диагнозы, Покупки, Связи.")
+            sheets = ", ".join(f"«{name}»" for name in HEADERS)
+            raise WorkbookFormatError(f"В XLSX должны быть ровно четыре листа: {sheets}.")
         check_numeric_amounts(book["Покупки"], 10001)
         sheets = {}
-        diagnosis_headers = HEADERS["Диагнозы"]
+        diagnosis_rows = []
         purchase_rows = {}
         for name, base_headers in HEADERS.items():
             headers = list(base_headers)
@@ -130,16 +125,18 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
                 if any(c.data_type in {"f", "e"} for c in row):
                     raise ValueError("Используйте значения без формул и ошибок Excel.")
                 fields = [cell.value for cell in row]
-                if index == 1 and name == "Диагнозы":
+                if index == 1 and (name == "Диагнозы" or (extension and name in extension.headers)):
+                    allowed = DIAGNOSIS_OPTIONAL_HEADERS if name == "Диагнозы" else ()
+                    if extension:
+                        allowed += tuple(extension.headers.get(name, ()))
                     while fields and fields[-1] is None:
                         fields.pop()
                     optional = fields[len(base_headers):]
                     if (fields[:len(base_headers)] != base_headers
                             or len(set(optional)) != len(optional)
-                            or any(h not in DIAGNOSIS_OPTIONAL_HEADERS for h in optional)):
+                            or any(h not in allowed for h in optional)):
                         raise ValueError("Заголовки XLSX не совпадают с контрактом.")
                     headers = list(fields)
-                    diagnosis_headers = headers
                 if any(value is not None for value in fields[len(headers) :]):
                     raise ValueError("Лишние столбцы в XLSX.")
                 fields = (fields + [None] * len(headers))[: len(headers)]
@@ -148,20 +145,19 @@ def _read_content(path: Path, content: bytes) -> IntegrationWorkbook:
                         raise ValueError("Заголовки XLSX не совпадают с контрактом.")
                 elif any(value is not None for value in fields):
                     values.append(fields)
+                    if extension and name in extension.headers:
+                        extension.collect(name, index, headers, fields)
                     if name == "Покупки":
                         purchase_rows[fields[0]] = index
+                    elif name == "Диагнозы":
+                        diagnosis_rows.append(_diagnosis_row(fields, headers, index))
             sheets[name] = values
         if len(sheets["Заявка"]) != 1 or sheets["Заявка"][0][0] != "ID заявки":
             raise ValueError("На листе Заявка должен быть только ID заявки.")
         value = dict(
             schema_version="integration-request.1",
             request_id=sheets["Заявка"][0][1],
-            diagnoses=[dict(
-                diagnosis_id=d[0], name=d[1], icd10=d[2],
-                conditions={"age_years": _decimal(d[3]),
-                            "age_group": dict(zip(diagnosis_headers, d)).get("Возрастная группа")},
-                recommendation_edition=dict(zip(diagnosis_headers, d)).get("Редакция КР"),
-            ) for d in sheets["Диагнозы"]],
+            diagnoses=diagnosis_rows,
             purchases=[
                 dict(
                     item_id=p[0],

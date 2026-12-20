@@ -534,8 +534,28 @@ Path({str(marker)!r}).touch()
     response = worker_client().analyze(prepared())
     assert response.error == "AI_TIMEOUT" and response.result is None
     assert pid_file.exists()
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(pid_file.read_text()), 0)
+    pid = int(pid_file.read_text())
+    if sys.platform == "win32":
+        # A venv launcher may have a separate PID. Probe the actual worker without
+        # os.kill(pid, 0), which can terminate a live process on Windows.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if handle:
+            try:
+                # The launcher closes its job on exit. Allow the OS to finish tearing
+                # down the child, well before it could complete its one-second sleep.
+                assert kernel.WaitForSingleObject(wintypes.HANDLE(handle), 300) == 0
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+        else:
+            assert ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER: PID is gone
+    else:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
     time.sleep(1.0)
     assert not marker.exists()
 
