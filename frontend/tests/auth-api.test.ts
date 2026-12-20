@@ -30,6 +30,9 @@ it('uses pre-auth CSRF and the rotated token for PATCH and multipart, never on G
       ['/auth/users/1', 'include', 'current'], ['/applications', 'include', 'current']])
   expect(request.mock.calls[3][1]?.body).toBeInstanceOf(FormData)
   expect(new Headers(request.mock.calls[3][1]?.headers).has('Content-Type')).toBe(false)
+  for (const [, options] of request.mock.calls.slice(1)) {
+    expect(options).toMatchObject({ mode: 'same-origin', referrerPolicy: 'strict-origin', redirect: 'error' })
+  }
 })
 
 it('accepts the ADR /me shape and refreshes CSRF', async () => {

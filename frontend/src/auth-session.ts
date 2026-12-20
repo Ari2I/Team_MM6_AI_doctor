@@ -69,8 +69,10 @@ export function connectSession(onExpired: () => void, onPasswordRequired: () => 
     signal.addEventListener('abort', clearFile, { once: true })
     let response: Response
     try {
+      // The page's no-referrer policy can turn Origin into "null" on POST/PATCH.
+      // Keep the origin for CSRF validation without sending the application URL.
       response = await fetch(path, { ...options, headers, signal, credentials: 'include',
-        mode: 'same-origin', cache: 'no-store', redirect: 'error' })
+        mode: 'same-origin', referrerPolicy: 'strict-origin', cache: 'no-store', redirect: 'error' })
     } catch {
       signal.throwIfAborted()
       throw new RequestError('Не удалось связаться с сервером. Проверьте соединение и повторите попытку.')
