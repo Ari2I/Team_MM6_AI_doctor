@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test tests/*.test.mjs && vitest run",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
@@ -13,10 +13,14 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "jsdom": "^27.4.0",
     "typescript": "^5.8.3",
     "vite": "^7.3.0",
-    "@vitejs/plugin-react": "^5.1.0"
+    "vitest": "^4.1.12"
   }
 }

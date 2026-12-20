@@ -88,13 +88,23 @@ function isItem(value: unknown): value is ItemDetails {
     optionalNumber(value.match_confidence) && isDecimal(value.amount) &&
     Array.isArray(value.checks) && value.checks.every(isCheck)
 }
+export type ApplicationEntry = Pick<ApplicationCard['application'],
+  'id' | 'filename' | 'created_at' | 'status' | 'traffic_light' | 'requires_review'>
+
+function isApplicationEntry(app: unknown): app is ApplicationEntry & Record<string, unknown> {
+  return isRecord(app) && isString(app.id) && isString(app.filename) && isString(app.created_at) &&
+      oneOf(app.status, ['uploaded', 'parsed', 'analyzed', 'error']) &&
+      (app.traffic_light == null || oneOf(app.traffic_light, ['green', 'yellow', 'red', 'undetermined'])) &&
+      typeof app.requires_review === 'boolean'
+}
+export function parseApplicationList(value: unknown): ApplicationEntry[] {
+  if (Array.isArray(value) && value.every(isApplicationEntry)) return value
+  throw new Error(CONTRACT_ERROR)
+}
 export function parseApplicationCard(value: unknown): ApplicationCard {
   if (isRecord(value) && isRecord(value.application)) {
     const app = value.application
-    if (isString(app.id) && isString(app.filename) && isString(app.created_at) &&
-      oneOf(app.status, ['uploaded', 'parsed', 'analyzed', 'error']) &&
-      (app.traffic_light == null || oneOf(app.traffic_light, ['green', 'yellow', 'red', 'undetermined'])) &&
-      typeof app.requires_review === 'boolean' && optionalString(app.summary) &&
+    if (isApplicationEntry(app) && optionalString(app.summary) &&
       optionalString(app.reference_name) &&
       (app.reference_is_synthetic == null || typeof app.reference_is_synthetic === 'boolean') &&
       (app.age_group == null || oneOf(app.age_group, ['adult', 'child'])) &&
