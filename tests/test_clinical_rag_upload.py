@@ -3,8 +3,6 @@
 import json
 import os
 import sys
-from contextlib import contextmanager
-from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -12,57 +10,17 @@ from uuid import UUID
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import JSON, DateTime, create_engine, event
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Session
-from sqlalchemy.types import TypeDecorator
 
 from app.api.applications import get_session
-from app.db.base import Base
 from app.main import create_app
 from app.models import ApplicationAIResult
 from app.services import integration_client
 from tests.ai_workbook_data import workbook_bytes
+from tests.test_ai_reports_postgres import session as session
 
-
-class SQLiteUTC(TypeDecorator):
-    impl = DateTime
-    cache_ok = True
-
-    def process_result_value(self, value, dialect):
-        return value.replace(tzinfo=UTC) if value is not None else None
-
-
-@pytest.fixture
-def local_session(tmp_path, monkeypatch):
-    # Обычные ORM-сессии и транзакции поверх временного файла SQLite.
-    for table in Base.metadata.tables.values():
-        for column in table.columns:
-            if isinstance(column.type, JSONB):
-                variant = JSON(none_as_null=column.type.none_as_null)
-                monkeypatch.setattr(column, "type", column.type.with_variant(variant, "sqlite"))
-    saved_at = ApplicationAIResult.__table__.c.saved_at
-    monkeypatch.setattr(saved_at, "type", saved_at.type.with_variant(SQLiteUTC(), "sqlite"))
-
-    engine = create_engine(f"sqlite:///{(tmp_path / 'service.sqlite').as_posix()}")
-
-    @event.listens_for(engine, "connect")
-    def register_json_type(connection, record):
-        def jsonb_typeof(value):
-            return {dict: "object", list: "array"}.get(type(json.loads(value))) if value else None
-
-        connection.create_function("jsonb_typeof", 1, jsonb_typeof)
-
-    try:
-        Base.metadata.create_all(engine)
-
-        def get_local_session():
-            with Session(engine) as session:
-                yield session
-
-        yield get_local_session
-    finally:
-        engine.dispose()
+pytestmark = pytest.mark.skipif(
+    os.environ.get("RUN_POSTGRES_TESTS") != "1", reason="Нужен PostgreSQL и RUN_POSTGRES_TESTS=1"
+)
 
 
 @pytest.fixture
@@ -155,7 +113,7 @@ def prepared_snapshot(tmp_path, monkeypatch):
 
 
 def test_upload_runs_real_worker_and_saves_no_mention(
-    local_session, prepared_snapshot, tmp_path, monkeypatch
+    session, prepared_snapshot, tmp_path, monkeypatch
 ):
     cfg, version = prepared_snapshot
     for name, value in {
@@ -202,30 +160,33 @@ runpy.run_module("app.services.integration_worker", run_name="__main__")
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", unexpected_http)
 
     app = create_app()
-    app.dependency_overrides[get_session] = local_session
-    with TestClient(app) as client:
-        response = client.post(
-            "/applications",
-            files={"file": ("synthetic.xlsx", workbook_bytes(links=[["i1", "d1"]]))},
-        )
-        assert response.status_code == 201, response.text
-        card = response.json()
-        assert card["application"]["status"] == "analyzed", card
-        identifier = card["application"]["id"]
-        first, unlinked = card["items"]
-        assert first["mnn"] == "Фиктозол"
-        assert unlinked["checks"] == []
-        (check,) = first["checks"]
-        assert check["category"] is None and check["needs_review"]
-        assert client.get(f"/applications/{identifier}").json() == card
-        response = client.get(f"/applications/{identifier}/ai-report")
-        assert response.status_code == 200, response.text
-        (report_check,) = response.json()["checks"]
-        assert report_check["reasons"] == ["NO_EVIDENCE"]
-        assert report_check["ai_proposed_category"] is None
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/applications",
+                files={"file": ("synthetic.xlsx", workbook_bytes(links=[["i1", "d1"]]))},
+            )
+            assert response.status_code == 201, response.text
+            card = response.json()
+            assert card["application"]["status"] == "analyzed", card
+            identifier = card["application"]["id"]
+            first, unlinked = card["items"]
+            assert first["mnn"] == "Фиктозол"
+            assert unlinked["checks"] == []
+            (check,) = first["checks"]
+            assert check["category"] is None and check["needs_review"]
+            assert client.get(f"/applications/{identifier}").json() == card
+            response = client.get(f"/applications/{identifier}/ai-report")
+            assert response.status_code == 200, response.text
+            (report_check,) = response.json()["checks"]
+            assert report_check["reasons"] == ["NO_EVIDENCE"]
+            assert report_check["ai_proposed_category"] is None
+    finally:
+        app.dependency_overrides.pop(get_session, None)
 
-    with contextmanager(local_session)() as session:
-        result = session.get(ApplicationAIResult, UUID(identifier)).result
+    session.expire_all()
+    result = session.get(ApplicationAIResult, UUID(identifier)).result
     assert result["manifest"]["clinical"]["version"] == version
     assert result["usage"]["calls"] == 0
     assert (
