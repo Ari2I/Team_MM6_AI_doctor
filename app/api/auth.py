@@ -208,6 +208,46 @@ def require_password_change_completed(
     return user
 
 
+def _application_session() -> Generator[Session | None, None, None]:
+    if get_auth_settings().mode == "basic":
+        yield None
+        return
+    yield from get_db()
+
+
+def application_user(
+    request: Request,
+    session: Annotated[Session | None, Depends(_application_session)],
+    settings: Annotated[AuthSettings, Depends(get_auth_settings)],
+) -> User | None:
+    """Auth dependency usable by application routes without changing basic mode."""
+    if settings.mode == "basic":
+        return None
+    assert session is not None
+    try:
+        _, user, _ = _auth_context(
+            session, settings, request, request.cookies.get(settings.session_cookie_name)
+        )
+        if user.must_change_password:
+            raise AuthServiceError("must_change_password", "Сначала смените временный пароль.", 403)
+        return user
+    except AuthServiceError:
+        session.commit()
+        raise
+    finally:
+        # Application routes use their own transaction. Release the row lock from
+        # current_session before an upload can insert applications.created_by.
+        session.close()
+
+
+def application_secretary(
+    user: Annotated[User | None, Depends(application_user)],
+) -> User | None:
+    if user is not None and user.role != UserRole.SECRETARY:
+        raise AuthServiceError("forbidden", "Недостаточно прав.", 403)
+    return user
+
+
 @router.get("/csrf", response_model=None)
 def csrf(
     request: Request,

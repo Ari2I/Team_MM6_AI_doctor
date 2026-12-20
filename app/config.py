@@ -1,5 +1,6 @@
 """Загрузка настроек PostgreSQL из переменных окружения и файла .env."""
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -8,6 +9,8 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
+
+_ENV_FILE = () if "pytest" in sys.modules else ".env"
 
 DISCLAIMER = "Результат анализа носит рекомендательный характер и требует проверки человеком."
 
@@ -118,7 +121,11 @@ class AuthSettings(BaseSettings):
 class AccessSettings(BaseSettings):
     """Возможности разработки, выключенные при отсутствии настроек."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     enable_api_docs: bool = Field(
         default=False,
@@ -195,7 +202,7 @@ MODEL_ERROR_LABELS = {
 class Settings(BaseSettings):
     """Параметры подключения к PostgreSQL без хранения секретов в коде."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     postgres_host: str = "localhost"
     postgres_port: int = Field(default=5432, ge=1, le=65535)
@@ -225,7 +232,7 @@ def get_settings() -> Settings:
 class ValidationSettings(BaseSettings):
     """Настройки проверки файлов, не зависящие от подключения к БД."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     max_excel_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
 
@@ -239,7 +246,7 @@ def get_validation_settings() -> ValidationSettings:
 class MatchingSettings(BaseSettings):
     """Пороги нечёткого поиска; значения требуют подтверждения аналитика."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     # TODO: уточнить у аналитика пороги автоматического принятия и кандидатов.
     drug_auto_accept_threshold: float = Field(default=92, ge=0, le=100)
@@ -256,7 +263,7 @@ def get_matching_settings() -> MatchingSettings:
 class TrafficLightSettings(BaseSettings):
     """Пороги светофора; значения требуют подтверждения аналитика."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     # TODO: уточнить у аналитика остальные правила жёлтого и красного.
     green_category_a_threshold: float = Field(default=80.0, ge=0, le=100)
@@ -269,7 +276,7 @@ def get_traffic_light_settings() -> TrafficLightSettings:
 
 
 class LLMSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     provider: str = "template"
 

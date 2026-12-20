@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from starlette.exceptions import HTTPException
 
+from app.api.auth import application_secretary, application_user
 from app.config import (
     CATEGORY_LABELS,
     DISCLAIMER,
@@ -30,6 +31,7 @@ from app.models import (
     ApplicationStatus,
     ItemCheck,
     ReferenceVersion,
+    User,
     ValidationIssue,
 )
 from app.schemas.ai_report import AIReport
@@ -44,6 +46,13 @@ from app.schemas.application_api import (
 )
 from app.services.ai_reports import AIReportError, read_ai_report
 from app.services.analysis import analyze_application
+from app.services.application_access import (
+    application_not_found,
+    auth_mode_accounts,
+    load_owned_application,
+    record_denied,
+)
+from app.services.audit import AuditUnavailable, write_application_event
 from app.services.excel_parser import ExcelParseError, parse_excel
 from app.services.integration_upload import IntegrationUploadError, application_from_ai_workbook
 from app.services.presentation import humanize_warning_text
@@ -55,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 
 def require_application_list() -> None:
-    if not get_access_settings().enable_application_list:
+    if not auth_mode_accounts() and not get_access_settings().enable_application_list:
         raise HTTPException(status_code=404, detail="Страница не найдена.")
 
 
@@ -76,6 +85,21 @@ def _error(code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content=body)
 
 
+def _audit_unavailable() -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content=APIErrors(
+            errors=[
+                APIIssue(
+                    level="critical",
+                    code="audit_unavailable",
+                    message="Сервис временно недоступен. Повторите попытку позже.",
+                )
+            ]
+        ).model_dump(mode="json"),
+    )
+
+
 def _issues_response(issues: list[object]) -> JSONResponse:
     body = APIErrors(errors=[APIIssue.model_validate(issue) for issue in issues]).model_dump(
         mode="json"
@@ -94,7 +118,11 @@ def _unique_diagnoses(values: list[str]) -> list[str]:
     return result
 
 
-def _load_application(session: Session, application_id: UUID) -> Application | None:
+def _load_application(
+    session: Session, application_id: UUID, user: User | None = None
+) -> Application | None:
+    if user is not None:
+        return load_owned_application(session, application_id, user)
     return session.scalar(
         select(Application)
         .options(
@@ -189,6 +217,7 @@ def create_application(
     age_group: Annotated[
         str | None, Form(description="Возрастная группа: adult или child; необязательно")
     ] = None,
+    user: Annotated[User | None, Depends(application_secretary)] = None,
 ) -> ApplicationCard | JSONResponse:
     started = monotonic()
     if age_group not in {None, "", "adult", "child"}:
@@ -231,6 +260,7 @@ def create_application(
             filename=file.filename or "application.xlsx",
             status=ApplicationStatus.PARSED,
             age_group=age_group or None,
+            created_by=user.id if user is not None else None,
         )
         application.diagnoses = [
             ApplicationDiagnosis(name=name)
@@ -262,8 +292,30 @@ def create_application(
             )
             for issue in report.issues
         ]
+    if user is not None:
+        application.created_by = user.id
     session.add(application)
-    session.commit()
+    try:
+        session.flush()
+        if user is not None:
+            write_application_event(
+                session, "application.created", application.id, actor_user_id=user.id
+            )
+        session.commit()
+    except Exception:
+        session.rollback()
+        return JSONResponse(
+            status_code=503,
+            content=APIErrors(
+                errors=[
+                    APIIssue(
+                        level="critical",
+                        code="audit_unavailable",
+                        message="Сервис временно недоступен. Повторите попытку позже.",
+                    )
+                ]
+            ).model_dump(mode="json"),
+        )
     application = analyze_application(session, application.id)
     logger.info(
         "application_id=%s status=%s processing_seconds=%.3f",
@@ -272,7 +324,7 @@ def create_application(
         monotonic() - started,
     )
     session.expire_all()
-    loaded = _load_application(session, application.id)
+    loaded = _load_application(session, application.id, user)
     assert loaded is not None
     return _card(loaded, session)
 
@@ -287,12 +339,15 @@ def create_application(
 )
 def list_applications(
     session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User | None, Depends(application_secretary)] = None,
     limit: int = Query(20, ge=1, le=100, description="Размер страницы", examples=[20]),
     offset: int = Query(0, ge=0, description="Смещение", examples=[0]),
 ) -> list[ApplicationListEntry]:
+    query = select(Application)
+    if user is not None:
+        query = query.where(Application.created_by == user.id)
     applications = session.scalars(
-        select(Application)
-        .order_by(Application.created_at.desc(), Application.id.desc())
+        query.order_by(Application.created_at.desc(), Application.id.desc())
         .limit(limit)
         .offset(offset)
     ).all()
@@ -310,24 +365,27 @@ def list_applications(
     },
 )
 def get_application(
-    application_id: UUID, session: Annotated[Session, Depends(get_session)]
+    application_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User | None, Depends(application_user)] = None,
 ) -> ApplicationCard | JSONResponse:
-    application = _load_application(session, application_id)
+    application = _load_application(session, application_id, user)
     if application is None:
-        return JSONResponse(
-            status_code=404,
-            content={
-                "errors": [
-                    {
-                        "level": "error",
-                        "code": "not_found",
-                        "message": "Заявка не найдена.",
-                        "row": None,
-                        "column": None,
-                    }
-                ]
-            },
-        )
+        if user is not None:
+            try:
+                record_denied(user, "applications.card", application_id)
+            except AuditUnavailable:
+                return _audit_unavailable()
+        return JSONResponse(status_code=404, content=application_not_found())
+    if user is not None:
+        try:
+            write_application_event(
+                session, "application.viewed", application_id, actor_user_id=user.id
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            return _audit_unavailable()
     return _card(application, session)
 
 
@@ -342,17 +400,44 @@ def get_application(
     },
 )
 def get_ai_report(
-    application_id: UUID, session: Annotated[Session, Depends(get_session)]
+    application_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User | None, Depends(application_user)] = None,
 ) -> AIReport | JSONResponse:
-    if session.get(Application, application_id) is None:
+    if user is None:
+        application = session.get(Application, application_id)
+    else:
+        application = session.scalar(
+            select(Application.id).where(
+                Application.id == application_id, Application.created_by == user.id
+            )
+        )
+    if application is None:
+        if user is not None:
+            try:
+                record_denied(user, "applications.ai_report", application_id)
+            except AuditUnavailable:
+                return _audit_unavailable()
         code, message, status_code = "not_found", "Заявка не найдена.", 404
     else:
         stored = session.get(ApplicationAIResult, application_id)
         if stored is not None:
             try:
-                return read_ai_report(stored)
+                report = read_ai_report(stored)
+                if user is not None:
+                    write_application_event(
+                        session,
+                        "application.ai_report_viewed",
+                        application_id,
+                        actor_user_id=user.id,
+                    )
+                    session.commit()
+                return report
             except AIReportError:
                 raise HTTPException(status_code=500) from None
+            except Exception:
+                session.rollback()
+                return _audit_unavailable()
         code, message, status_code = (
             "report_not_ready",
             "Сохранённый ИИ-отчёт пока недоступен.",
@@ -383,10 +468,17 @@ def get_ai_report(
     },
 )
 def get_application_report(
-    application_id: UUID, session: Annotated[Session, Depends(get_session)]
+    application_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User | None, Depends(application_user)] = None,
 ) -> Response:
-    application = _load_application(session, application_id)
+    application = _load_application(session, application_id, user)
     if application is None:
+        if user is not None:
+            try:
+                record_denied(user, "applications.report", application_id)
+            except AuditUnavailable:
+                return _audit_unavailable()
         code, message, status_code = "not_found", "Заявка не найдена.", 404
     elif application.status != ApplicationStatus.ANALYZED:
         code, message, status_code = (
@@ -395,8 +487,21 @@ def get_application_report(
             409,
         )
     else:
+        try:
+            if user is not None:
+                write_application_event(
+                    session,
+                    "application.report_downloaded",
+                    application_id,
+                    actor_user_id=user.id,
+                )
+                session.commit()
+            body = build_report(_card(application, session))
+        except Exception:
+            session.rollback()
+            return _audit_unavailable()
         return Response(
-            content=build_report(_card(application, session)),
+            content=body,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
                 "Content-Disposition": f'attachment; filename="application-{application_id}.xlsx"'
