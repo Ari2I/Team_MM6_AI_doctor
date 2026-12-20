@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated
@@ -329,7 +330,7 @@ def _audit_unavailable_error() -> JSONResponse:
     )
 
 
-def _check_admin_csrf(
+def _check_session_csrf(
     request: Request,
     service: AuthService,
     item: UserSession,
@@ -338,6 +339,40 @@ def _check_admin_csrf(
     _check_origin(request, service.settings)
     if not service.csrf_valid(item, csrf_token):
         raise AuthServiceError("csrf_failed", "Обновите страницу и повторите действие.", 403)
+
+
+def check_application_upload(request: Request) -> None:
+    """Проверить сессию и CSRF до чтения multipart, не удерживая блокировки на время загрузки."""
+    settings = get_auth_settings()
+    if settings.mode == "basic":
+        return
+
+    try:
+        with contextmanager(get_db)() as session:
+            service, user, item = get_current_context(request, session, settings)
+            require_password_change_completed(user)
+            application_secretary(user)
+            try:
+                _check_session_csrf(
+                    request, service, item, request.headers.get(settings.csrf_header_name)
+                )
+            except AuthServiceError:
+                write_auth_event(
+                    session,
+                    "csrf.rejected",
+                    "denied",
+                    actor_user_id=user.id,
+                    object_type="session",
+                    object_id=item.id,
+                    ip_address=_request_ip(request),
+                    user_agent=_request_agent(request, settings),
+                )
+                session.commit()
+                raise
+    except SQLAlchemyError as error:
+        raise AuthServiceError(
+            "audit_unavailable", "Сервис временно недоступен. Повторите попытку позже.", 503
+        ) from error
 
 
 def _admin_user_page(session: Session, cursor: str | None, limit: int) -> AdminUserPage:
@@ -600,7 +635,7 @@ def create_user(
 ) -> AdminUserView | JSONResponse:
     service, actor, item = context
     try:
-        _check_admin_csrf(request, service, item, csrf_token)
+        _check_session_csrf(request, service, item, csrf_token)
         user = _admin_service(service).create(
             session, actor.id, payload.login, payload.role, payload.temporary_password
         )
@@ -637,7 +672,7 @@ def patch_user(
 ) -> AdminUserView | JSONResponse:
     service, actor, item = context
     try:
-        _check_admin_csrf(request, service, item, csrf_token)
+        _check_session_csrf(request, service, item, csrf_token)
         user = _admin_service(service).patch(
             session,
             actor.id,
@@ -664,7 +699,7 @@ def unlock_user(
 ) -> Response | JSONResponse:
     service, actor, item = context
     try:
-        _check_admin_csrf(request, service, item, csrf_token)
+        _check_session_csrf(request, service, item, csrf_token)
         _admin_service(service).unlock(session, actor.id, user_id)
         return Response(status_code=204)
     except AdminAccountError as error:
@@ -686,7 +721,7 @@ def reset_user_password(
 ) -> Response | JSONResponse:
     service, actor, item = context
     try:
-        _check_admin_csrf(request, service, item, csrf_token)
+        _check_session_csrf(request, service, item, csrf_token)
         _admin_service(service).reset_password(
             session, actor.id, user_id, payload.temporary_password
         )
@@ -709,7 +744,7 @@ def revoke_user_sessions(
 ) -> Response | JSONResponse:
     service, actor, item = context
     try:
-        _check_admin_csrf(request, service, item, csrf_token)
+        _check_session_csrf(request, service, item, csrf_token)
         _admin_service(service).revoke_sessions(session, actor.id, user_id)
         return Response(status_code=204)
     except AdminAccountError as error:

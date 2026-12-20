@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from decimal import Decimal
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app.api.auth import application_secretary, application_user
+from app.api.auth import application_secretary, application_user, check_application_upload
 from app.config import (
     CATEGORY_LABELS,
     DISCLAIMER,
@@ -59,7 +61,24 @@ from app.services.presentation import humanize_warning_text
 from app.services.report import build_report
 from app.services.validator import validate_file, validate_parse_result
 
-router = APIRouter(prefix="/applications", tags=["applications"])
+
+class ApplicationRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+        if "POST" not in self.methods:
+            return handler
+
+        async def upload(request: Request) -> Response:
+            # FastAPI читает multipart раньше Depends. После загрузки application_secretary
+            # повторно проверяет, что сессия и права ещё действуют.
+            if auth_mode_accounts():
+                await run_in_threadpool(check_application_upload, request)
+            return await handler(request)
+
+        return upload
+
+
+router = APIRouter(prefix="/applications", tags=["applications"], route_class=ApplicationRoute)
 logger = logging.getLogger(__name__)
 
 
