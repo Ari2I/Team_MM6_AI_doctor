@@ -146,12 +146,17 @@ dc_demo run --rm --no-deps api alembic upgrade head
 dc_demo up -d --no-build --wait --wait-timeout 180 api web
 dc_demo exec -T api python -m app.scripts.import_reference data/reference/demo-v2.json --activate
 dc_demo exec -it api python -m app.scripts.create_admin admin
+dc_demo exec -it api python -m app.scripts.user_admin create secretary --role secretary
 dc_demo ps
 ```
 
 Импорт выполняется один раз на новой демо-БД. Повторный импорт той же версии
 отклоняется. Откройте `http://localhost:<WEB_PORT>/` и войдите под созданным
-администратором.
+администратором только для проверки раздела управления пользователями. Временный
+пароль созданного секретаря показан CLI один раз. Войдите под секретарём,
+завершите обязательную смену временного пароля и повторно войдите под секретарём.
+Загрузка заявок и работа с «Моими заявками» доступны секретарю. Администратор
+не загружает заявки и не получает их содержимое.
 `/health` открыт, `/docs` и список заявок по умолчанию закрыты и возвращают 404.
 
 Загрузите файлы из `data/demo/`:
@@ -166,6 +171,29 @@ dc_demo ps
 Названия, МНН и правила этого справочника синтетические. В `template` внешний
 AI не вызывается; отсутствие AI-отчёта ожидаемо, карточка и Excel работают.
 Многолистовые AI-книги требуют сетевого режима.
+
+## Внешний HTTPS-профиль
+
+Для стенда, доступного за пределами loopback, применяйте отдельный overlay
+`docker-compose.external.yml`. Он требует сертификат и ключ nginx, включает
+`AUTH_COOKIE_SECURE=true` и production-профиль настроек. В `AUTH_TRUSTED_ORIGINS`
+укажите точный HTTPS-origin интерфейса.
+
+```bash
+export WEB_PORT=18443
+export AUTH_TRUSTED_ORIGINS='["https://vrach.example.test:18443"]'
+export WEB_TLS_CERT=/secure/path/server.crt
+export WEB_TLS_KEY=/secure/path/server.key
+
+dc_demo -f docker-compose.external.yml build api web
+dc_demo -f docker-compose.external.yml up -d --wait --wait-timeout 180 db api web
+```
+
+Откройте `https://vrach.example.test:18443/`. API не публикуется отдельным
+портом. Внешний nginx передаёт только установленный им `X-Forwarded-For`, а
+Uvicorn доверяет адресу nginx `172.30.0.2`, поэтому throttling получает адрес
+клиента. Не меняйте эту внутреннюю сеть без одновременного изменения
+`FORWARDED_ALLOW_IPS`.
 
 ## Остановка и обновление
 

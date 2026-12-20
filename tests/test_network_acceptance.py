@@ -319,6 +319,8 @@ def test_upload_then_read_only_get_without_reanalysis(tmp_path):
         if request.method == "POST":
             assert b'name="file"' in request.content
             assert b'name="age_group"' not in request.content
+            assert request.headers["origin"] == "http://localhost"
+            assert request.headers["x-csrf-token"] == "csrf"
             return httpx.Response(201, json=card)
         if request.url.path.endswith("report.xlsx"):
             return httpx.Response(200, content=excel.getvalue())
@@ -329,7 +331,7 @@ def test_upload_then_read_only_get_without_reanalysis(tmp_path):
     with httpx.Client(
         base_url="http://localhost", transport=httpx.MockTransport(handler)
     ) as client:
-        run.exercise(client, folder, reopen=False)
+        run.exercise(client, folder, reopen=False, origin="http://localhost", csrf_token="csrf")
         calls.clear()
         run.exercise(client, folder, reopen=True)
         assert calls and all(method == "GET" for method, _ in calls)
@@ -338,6 +340,58 @@ def test_upload_then_read_only_get_without_reanalysis(tmp_path):
         report.update(changed)
         with pytest.raises(ValueError, match="REPORT_CHANGED"):
             run.exercise(client, folder, reopen=True)
+
+
+def test_accounts_authentication_uses_login_csrf_and_changes_temporary_password(monkeypatch):
+    monkeypatch.setenv("AUTH_NEW_PASSWORD", "permanent-secret")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        assert "authorization" not in request.headers
+        if request.method == "GET" and request.url.path == "/auth/csrf":
+            return httpx.Response(200, json={"csrf_token": "pre-csrf"})
+        if request.method == "POST" and request.url.path == "/auth/login":
+            assert request.headers["origin"] == "https://vrach.example.test"
+            assert request.headers["x-csrf-token"] == "pre-csrf"
+            return httpx.Response(
+                200,
+                json={
+                    "user": {"login": "network-secretary", "must_change_password": True},
+                    "csrf_token": "session-csrf",
+                },
+            )
+        if request.method == "POST" and request.url.path == "/auth/password/change":
+            assert request.headers["origin"] == "https://vrach.example.test"
+            assert request.headers["x-csrf-token"] == "session-csrf"
+            assert json.loads(request.content) == {
+                "current_password": "temporary-secret",
+                "new_password": "permanent-secret",
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "user": {"login": "network-secretary", "must_change_password": False},
+                    "csrf_token": "changed-csrf",
+                },
+            )
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    with httpx.Client(
+        base_url="https://vrach.example.test/", transport=httpx.MockTransport(handler)
+    ) as client:
+        csrf = run.authenticate(
+            client,
+            origin="https://vrach.example.test",
+            login="network-secretary",
+            password="temporary-secret",
+        )
+    assert csrf == "changed-csrf"
+    assert [request.url.path for request in calls] == [
+        "/auth/csrf",
+        "/auth/login",
+        "/auth/password/change",
+    ]
 
 
 def test_no_report_still_keeps_identifier_for_safe_diagnostics(tmp_path):

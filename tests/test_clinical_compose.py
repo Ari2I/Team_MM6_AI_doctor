@@ -69,6 +69,28 @@ def test_base_compose_starts_without_clinical_rag(render):
     assert "clinical-sync" not in services
 
 
+def test_external_profile_requires_https_cookie_and_trusted_proxy(render):
+    services = render(
+        "docker-compose.external.yml",
+        AUTH_TRUSTED_ORIGINS='["https://vrach.example.test"]',
+        WEB_TLS_CERT="/run/secrets/vrach.crt",
+        WEB_TLS_KEY="/run/secrets/vrach.key",
+    )
+    api, web = services["api"], services["web"]
+    assert api["environment"]["AUTH_MODE"] == "accounts"
+    assert api["environment"]["AUTH_COOKIE_SECURE"] == "true"
+    assert api["environment"]["AUTH_SECURITY_HEADERS_PROFILE"] == "production"
+    assert api["environment"]["FORWARDED_ALLOW_IPS"] == "172.30.0.2"
+    assert api["networks"]["external_proxy"]["ipv4_address"] == "172.30.0.3"
+    assert web["networks"]["external_proxy"]["ipv4_address"] == "172.30.0.2"
+    assert len(web["ports"]) == 1
+    assert web["ports"][0]["published"] == "8080"
+    assert web["ports"][0]["target"] == 443
+    mounts = {mount["target"]: mount for mount in web["volumes"]}
+    assert mounts["/etc/nginx/tls/server.crt"]["read_only"]
+    assert mounts["/etc/nginx/tls/server.key"]["read_only"]
+
+
 @pytest.mark.parametrize("custom_paths", [False, True])
 def test_clinical_overlay_shares_inputs_with_read_only_api(render, tmp_path, custom_paths):
     expected = {
