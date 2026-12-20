@@ -101,6 +101,7 @@ def test_secretary_upload_and_owner_only_content_access(
     db = _db_override(shared_auth_session)
     original_auth_get_db = auth.get_db
     monkeypatch.setattr(auth, "get_db", db)
+    monkeypatch.setattr(applications, "record_denied", lambda *args: None)
     app.dependency_overrides[original_auth_get_db] = db
     app.dependency_overrides[applications.get_session] = db
     app.dependency_overrides[get_auth_settings] = lambda: accounts
