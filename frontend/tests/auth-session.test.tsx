@@ -84,3 +84,17 @@ it('aborts multipart on logout, releases the file and never replays the upload',
   expect(screen.queryByText('private.xlsx')).toBeNull()
   expect(screen.queryByText('Тестовый диагноз')).toBeNull()
 })
+
+it('discards the multipart body when the upload itself returns 401', async () => {
+  const request = mockApi(Response.json(identity), unauthorized(), csrf(), Response.json(identity))
+  render(<App/>)
+  await screen.findByText('Проверить заявку')
+  fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['test'], 'expired.xlsx')] } })
+  click('Проверить заявку')
+  await screen.findByText('Вход в систему')
+  expect((request.mock.calls[1][1]?.body as FormData).has('file')).toBe(false)
+  await signIn()
+  await screen.findByText('Проверить заявку')
+  expect(screen.queryByText('expired.xlsx')).toBeNull()
+  expect(request.mock.calls.filter(([url]) => url === '/applications')).toHaveLength(1)
+})

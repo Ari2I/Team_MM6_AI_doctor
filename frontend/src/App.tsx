@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import type { ApplicationCard, Issue } from './contract'
 import { downloadReport, loadApplication, uploadApplication, RequestError } from './api'
 import { ErrorBox, Loading } from './components/Notices'
 import { ResultView } from './components/ResultView'
 import { UploadForm } from './components/UploadForm'
-
-import type { ReactNode } from 'react'
 import type { Identity, User } from './auth-contract'
 import { logout, me } from './auth-api'
 import { cancelWork, connectSession, errorText, resetSession, sessionSignal } from './auth-session'
@@ -41,28 +39,29 @@ function Workspace() {
   const [message, setMessage] = useState('')
   const current = useRef<AbortController | null>(null)
 
-  // ---- Запросы к серверу. Логика перенесена из прежнего main.tsx без изменений. ----
   async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>) {
     current.current?.abort()
     const controller = new AbortController()
     current.current = controller
+    const signal = import.meta.env.VITE_AUTH_MODE === 'accounts'
+      ? AbortSignal.any([controller.signal, sessionSignal()]) : controller.signal
     setBusy(true)
     setIssues([])
     setMessage('')
     try {
-      const data = await operation(controller.signal)
-      if (controller.signal.aborted) return
+      const data = await operation(signal)
+      if (signal.aborted) return
       if (data) {
         if (import.meta.env.VITE_AUTH_MODE === 'accounts') setFile(null)
         setResult(data)
         history.replaceState(null, '', '?application=' + encodeURIComponent(data.application.id))
       }
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (signal.aborted) return
       setMessage(error instanceof Error ? error.message : 'Не удалось выполнить запрос.')
       if (error instanceof RequestError) setIssues(error.issues)
     } finally {
-      if (!controller.signal.aborted) setBusy(false)
+      if (!signal.aborted) setBusy(false)
     }
   }
 
@@ -181,6 +180,7 @@ function Accounts() {
     }
   }
   function navigate(next: Screen, id?: string) {
+    if (screen === next) return
     history.replaceState(null, '', id ? '?application=' + encodeURIComponent(id) : location.pathname)
     setScreen(next)
   }

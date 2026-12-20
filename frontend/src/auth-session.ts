@@ -76,6 +76,7 @@ export function connectSession(onExpired: () => void, onPasswordRequired: () => 
       throw new RequestError('Не удалось связаться с сервером. Проверьте соединение и повторите попытку.')
     } finally {
       signal.removeEventListener('abort', clearFile)
+      clearFile()
     }
     signal.throwIfAborted()
     if (response.ok || accepted.includes(response.status)) return response
