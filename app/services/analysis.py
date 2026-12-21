@@ -160,6 +160,15 @@ def analyze_application(
 
         network = None
         if settings.mode == "network":
+            if pilot_attempt_id is not None:
+                record_pipeline_trace(
+                    session,
+                    attempt_id=pilot_attempt_id,
+                    application_id=application.id,
+                    analysis_run_id=application.analysis_run_id,
+                    stage="ai_dispatch",
+                    status="started",
+                )
             for item in items:
                 if snapshot is not None:
                     matched = match_drug(item.drug_name or "", snapshot)
@@ -174,6 +183,15 @@ def analyze_application(
                     item.match_note = None
             session.flush()
             network = analyze_network_application(session, application, settings, snapshot)
+            if pilot_attempt_id is not None:
+                record_pipeline_trace(
+                    session,
+                    attempt_id=pilot_attempt_id,
+                    application_id=application.id,
+                    analysis_run_id=application.analysis_run_id,
+                    stage="ai_response",
+                    status="completed" if network is not None else "fallback",
+                )
 
         all_checks: list[ItemCheck] = []
         item_best: list[dict[str, object]] = []
@@ -246,6 +264,15 @@ def analyze_application(
             item_best.append({"amount": item.amount, "best_category": best_category(detected)})
 
         session.flush()
+        if pilot_attempt_id is not None:
+            record_pipeline_trace(
+                session,
+                attempt_id=pilot_attempt_id,
+                application_id=application.id,
+                analysis_run_id=application.analysis_run_id,
+                stage="persist_result",
+                status="completed",
+            )
         shares = category_shares(item_best)
         has_review = any(check.needs_review for check in all_checks)
         decision = compute_traffic_light(shares, has_review)
