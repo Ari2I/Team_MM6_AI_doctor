@@ -72,6 +72,13 @@ while kill -0 "$api_pid" 2>/dev/null && kill -0 "$nginx_pid" 2>/dev/null; do
     sleep 1
 done
 
+if ! kill -0 "$api_pid" 2>/dev/null; then
+    kill "$nginx_pid" 2>/dev/null || true
+fi
+if ! kill -0 "$nginx_pid" 2>/dev/null; then
+    kill "$api_pid" 2>/dev/null || true
+fi
+
 api_status=0
 nginx_status=0
 wait "$api_pid" 2>/dev/null || api_status=$?
