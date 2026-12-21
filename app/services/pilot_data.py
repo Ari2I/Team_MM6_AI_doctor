@@ -55,6 +55,10 @@ PIPELINE_STAGES = frozenset(
         "complete",
         "fallback",
         "error",
+        "search_kr",
+        "embeddings",
+        "model_call",
+        "check_evidence",
     }
 )
 FORBIDDEN_METADATA_KEYS = frozenset(

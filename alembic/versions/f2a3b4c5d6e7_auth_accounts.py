@@ -213,6 +213,26 @@ def downgrade() -> None:
         "RAISE EXCEPTION 'Audit requires export and operator decision before downgrade'; "
         "END IF; END $$"
     )
+    # Newer pilot tables may still be present when this auth revision is
+    # downgraded directly by an operator or a legacy migration test. Remove
+    # only their auth foreign keys before dropping the referenced auth tables.
+    for table, constraints in {
+        "pilot_attempts": (
+            "pilot_attempts_session_id_fkey",
+            "pilot_attempts_actor_user_id_fkey",
+        ),
+        "pilot_events": ("pilot_events_actor_user_id_fkey",),
+        "pilot_evaluations": (
+            "pilot_evaluations_actor_user_id_fkey",
+            "pilot_evaluations_session_id_fkey",
+        ),
+        "user_capabilities": (
+            "user_capabilities_user_id_fkey",
+            "user_capabilities_granted_by_fkey",
+        ),
+    }.items():
+        for constraint in constraints:
+            op.execute(f"ALTER TABLE IF EXISTS {table} DROP CONSTRAINT IF EXISTS {constraint}")
     op.drop_index("ix_applications_owner_created", table_name="applications")
     op.drop_column("applications", "created_by")
     op.drop_table("audit_events")

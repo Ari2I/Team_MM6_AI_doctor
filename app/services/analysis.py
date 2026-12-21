@@ -192,6 +192,47 @@ def analyze_application(
                     stage="ai_response",
                     status="completed" if network is not None else "fallback",
                 )
+                if network is not None:
+                    diagnostics = network.diagnostics
+                    retrieval_method = diagnostics.get("retrieval_method")
+                    record_pipeline_trace(
+                        session,
+                        attempt_id=pilot_attempt_id,
+                        application_id=application.id,
+                        analysis_run_id=application.analysis_run_id,
+                        stage="search_kr",
+                        status="completed",
+                        source=retrieval_method or "unknown",
+                    )
+                    if retrieval_method == "vector":
+                        record_pipeline_trace(
+                            session,
+                            attempt_id=pilot_attempt_id,
+                            application_id=application.id,
+                            analysis_run_id=application.analysis_run_id,
+                            stage="embeddings",
+                            status="completed",
+                            source=str(diagnostics.get("embedding_model") or "unknown"),
+                        )
+                    if diagnostics.get("provider_calls", 0):
+                        record_pipeline_trace(
+                            session,
+                            attempt_id=pilot_attempt_id,
+                            application_id=application.id,
+                            analysis_run_id=application.analysis_run_id,
+                            stage="model_call",
+                            status="completed",
+                            source="GigaChat",
+                            token_count=diagnostics.get("token_count"),
+                        )
+                    record_pipeline_trace(
+                        session,
+                        attempt_id=pilot_attempt_id,
+                        application_id=application.id,
+                        analysis_run_id=application.analysis_run_id,
+                        stage="check_evidence",
+                        status="completed",
+                    )
 
         all_checks: list[ItemCheck] = []
         item_best: list[dict[str, object]] = []

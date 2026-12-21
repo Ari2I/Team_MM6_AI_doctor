@@ -24,6 +24,7 @@ class ApplicationAI:
     error: ReviewReason | None = None
     result: dict[str, Any] | None = None
     report_rows: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
 def analyze_network_application(
@@ -43,6 +44,20 @@ def analyze_network_application(
             return ApplicationAI(error=ReviewReason(reply.error))
         if reply.outcome != "result" or reply.result is None:
             return ApplicationAI(error=ReviewReason.AI_INVALID_RESPONSE)
+        usage_value = reply.result.get("usage")
+        retrieval_value = reply.result.get("retrieval_info")
+        usage = usage_value if isinstance(usage_value, dict) else {}
+        retrieval = retrieval_value if isinstance(retrieval_value, dict) else {}
+        diagnostics = {
+            "provider_calls": usage.get("calls", 0),
+            "cache_hits": usage.get("cache_hits", 0),
+            "token_count": usage.get("tokens"),
+            "retrieval_method": retrieval.get("method"),
+            "embedding_model": retrieval.get("embedding_model"),
+            "embedding_revision": retrieval.get("embedding_revision"),
+            "embedding_dimension": retrieval.get("embedding_dimension"),
+            "corpus_fingerprint": retrieval.get("corpus_fingerprint"),
+        }
         # Ошибка сохранения не должна оставлять наполовину записанный AI-отчёт
         # или уничтожать детерминированную карточку. Внешняя транзакция остаётся.
         with session.begin_nested():
@@ -66,7 +81,12 @@ def analyze_network_application(
                 (check["item_id"], check["diagnosis_id"]): rows[check["number"]]
                 for check in stored.checks
             }
-            return ApplicationAI(pairs=pairs, result=result, report_rows=report_rows)
+            return ApplicationAI(
+                pairs=pairs,
+                result=result,
+                report_rows=report_rows,
+                diagnostics=diagnostics,
+            )
     except IntegrationMappingError as error:
         return ApplicationAI(error=error.review_reason)
     except (AIReportError, ValueError, TypeError, KeyError):

@@ -219,6 +219,17 @@ def export_pilot_data(
     if format == "zip":
         archive = io.BytesIO()
         total = 0
+        summary: dict[str, object] = {
+            "schema_version": "pilot-export-summary.1",
+            "from": from_time.isoformat(),
+            "to": to_time.isoformat(),
+            "limit": limit,
+            "tables": {},
+        }
+        dictionary: dict[str, object] = {
+            "schema_version": "pilot-field-dictionary.1",
+            "tables": {},
+        }
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
             for name, table in (
                 ("attempts", PilotAttempt),
@@ -239,6 +250,7 @@ def export_pilot_data(
                         status_code=413, detail="Размер выгрузки превышает допустимый лимит."
                     )
                 values = [row_data(row) for row in table_rows]
+                summary["tables"][name] = {"rows": len(values)}
                 fields = (
                     list(values[0])
                     if values
@@ -249,6 +261,25 @@ def export_pilot_data(
                 writer.writeheader()
                 writer.writerows(values)
                 output.writestr(f"{name}.csv", text.getvalue())
+                dictionary["tables"][name] = {
+                    "source": table.__tablename__,
+                    "fields": [
+                        {
+                            "name": column.name,
+                            "type": str(column.type),
+                            "contains_content": False,
+                        }
+                        for column in table.__table__.columns
+                    ],
+                }
+            output.writestr(
+                "summary.json",
+                json.dumps(summary, ensure_ascii=False, indent=2),
+            )
+            output.writestr(
+                "field_dictionary.json",
+                json.dumps(dictionary, ensure_ascii=False, indent=2),
+            )
         return StreamingResponse(
             iter([archive.getvalue()]),
             media_type="application/zip",
