@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
+from sqlalchemy.engine import make_url
 
 _ENV_FILE = () if "pytest" in sys.modules else ".env"
 
@@ -239,11 +240,27 @@ class Settings(BaseSettings):
     postgres_port: int = Field(default=5432, ge=1, le=65535)
     postgres_db: str = "vrach"
     postgres_user: str = "vrach"
-    postgres_password: SecretStr
+    postgres_password: SecretStr | None = None
+    postgres_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DATABASE_URL", "POSTGRES_URL", "postgres_url"),
+    )
 
     @property
     def database_url(self) -> URL:
         """Собрать URL с корректной обработкой специальных символов в пароле."""
+        if self.postgres_url:
+            value = self.postgres_url.strip()
+            if value.startswith("postgres://"):
+                value = "postgresql+psycopg://" + value[len("postgres://") :]
+            elif value.startswith("postgresql://"):
+                value = "postgresql+psycopg://" + value[len("postgresql://") :]
+            parsed = make_url(value)
+            if parsed.drivername in {"postgres", "postgresql"}:
+                parsed = parsed.set(drivername="postgresql+psycopg")
+            return parsed
+        if self.postgres_password is None:
+            raise ValueError("Задайте DATABASE_URL или POSTGRES_PASSWORD.")
         return URL.create(
             drivername="postgresql+psycopg",
             username=self.postgres_user,

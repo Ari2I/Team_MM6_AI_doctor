@@ -1,8 +1,12 @@
 .git
+.gitignore
 .env
 .env.*
 .venv
 venv
+certs/
+node_modules/
+**/node_modules/
 __pycache__
 **/__pycache__
 .pytest_cache
@@ -14,10 +18,13 @@ dist
 *.xls
 !tests/data/*.xlsx
 !data/demo/*.xlsx
-/certs
 /.local
 /ai/.local
 /ai/.env
 /ai/.env.*
 /excel_results
 **/~$*
+.DS_Store
+*.log
+audit_events.jsonl
+sample_api_response.json
