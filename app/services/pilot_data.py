@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from typing import Any, Literal
 from uuid import UUID
 
@@ -146,6 +147,14 @@ def participant_alias(user_id: str, settings: PilotDataSettings) -> str:
         hashlib.sha256,
     ).hexdigest()
     return f"p-{digest[:32]}"
+
+
+def stable_pair_code(
+    example_code: str, example_version: str, row_number: int, diagnosis_name: str
+) -> str:
+    normalized = re.sub(r"\s+", " ", diagnosis_name.strip().casefold())
+    identity = f"{example_code}\x1f{example_version}\x1f{row_number}\x1f{normalized}"
+    return "pair-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
 
 
 def record_pipeline_trace(

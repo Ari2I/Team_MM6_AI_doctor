@@ -43,7 +43,7 @@ from app.schemas.pilot_api import (
 )
 from app.services.audit import write_pilot_admin_event
 from app.services.capabilities import has_capability
-from app.services.pilot_data import participant_alias
+from app.services.pilot_data import participant_alias, stable_pair_code
 from app.services.pilot_export import build_pilot_metrics
 
 router = APIRouter(prefix="/pilot", tags=["pilot"])
@@ -466,6 +466,9 @@ def create_evaluation(
         body.example_code != attempt.example_code or body.example_version != attempt.example_version
     ):
         raise HTTPException(status_code=422, detail="Версия учебного примера не совпадает.")
+    pair_code = stable_pair_code(
+        body.example_code, body.example_version, item.row_number, diagnosis.name
+    )
     fingerprint = None
     shown: dict[str, object] = {}
     if body.phase in {"shown", "after_view"}:
@@ -490,7 +493,7 @@ def create_evaluation(
         session_id=None,
         example_code=body.example_code,
         example_version=body.example_version,
-        pair_code=body.pair_code,
+        pair_code=pair_code,
         item_id=body.item_id,
         diagnosis_id=body.diagnosis_id,
         item_check_id=check.id,

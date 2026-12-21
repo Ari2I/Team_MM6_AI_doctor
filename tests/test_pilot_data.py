@@ -8,6 +8,7 @@ from app.services.pilot_data import (
     PIPELINE_STAGES,
     PilotEventInput,
     participant_alias,
+    stable_pair_code,
     validate_collection_mode,
 )
 
@@ -63,6 +64,14 @@ def test_pipeline_catalog_contains_observed_external_stages() -> None:
     assert {"search_kr", "embeddings", "model_call", "check_evidence"}.issubset(
         PIPELINE_STAGES
     )
+
+
+def test_pair_code_is_stable_for_repeated_example_uploads() -> None:
+    first = stable_pair_code("example", "1", 4, "Диагноз   учебный")
+    repeated = stable_pair_code("example", "1", 4, "  диагноз учебный ")
+    different_row = stable_pair_code("example", "1", 5, "Диагноз учебный")
+    assert first == repeated
+    assert first != different_row
 
 
 def test_event_rejects_large_payload() -> None:
