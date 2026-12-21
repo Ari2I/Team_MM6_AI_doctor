@@ -518,6 +518,8 @@ def create_evaluation(
     user: Annotated[User, Depends(require_pilot_user)],
     auth_context: Annotated[tuple[object, User, UserSession], Depends(get_current_context)],
 ) -> dict[str, UUID]:
+    if body.attempt_id is None:
+        raise pilot_error("invalid_request", 422)
     application = session.scalar(
         select(Application).where(
             Application.id == application_id,

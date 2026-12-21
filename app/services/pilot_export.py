@@ -112,6 +112,20 @@ def build_pilot_metrics(
         if row.get("category") == displayed.get("shown_category"):
             matches += 1
 
+    repeat_groups: dict[tuple[object, ...], list[object]] = {}
+    for row in shown:
+        key = (
+            row.get("actor_user_id"),
+            row.get("example_code"),
+            row.get("example_version"),
+            row.get("pair_code"),
+            row.get("backend_revision"),
+            row.get("ai_revision"),
+            row.get("reference_version"),
+        )
+        repeat_groups.setdefault(key, []).append(row.get("shown_category"))
+    repeat_comparisons = [values for values in repeat_groups.values() if len(values) > 1]
+
     retry_outcomes = {row.get("id"): row.get("outcome") for row in attempts}
     repeat_total = 0
     repeat_matches = 0
@@ -154,6 +168,11 @@ def build_pilot_metrics(
             "independent_vs_shown": {
                 "matches": matches,
                 "comparable_pairs": len(comparable),
+            },
+            "repeat_comparisons": {
+                "groups": len(repeat_comparisons),
+                "consistent": sum(len(set(values)) == 1 for values in repeat_comparisons),
+                "disagreements": sum(len(set(values)) > 1 for values in repeat_comparisons),
             },
         },
         "category_a_citation": {

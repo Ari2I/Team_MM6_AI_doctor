@@ -7,9 +7,11 @@ import type { PilotEventLogger } from '../pilot-api'
 type Filter = 'all' | 'review' | 'nocategory'
 
 // Таблица покупок. Проверки по диагнозам стоят прямо под своей позицией, категории не пересчитываются.
-export function PurchaseTable({ items, applicationId, attemptId, exampleCode, exampleVersion, onPilotEvent }: {
+export function PurchaseTable({ items, applicationId, attemptId, exampleCode, exampleVersion, onPilotEvent,
+  pilotEvaluationAllowed }: {
   items: ItemDetails[], applicationId?: string, attemptId?: string | null,
-  exampleCode?: string, exampleVersion?: string, onPilotEvent?: PilotEventLogger
+  exampleCode?: string, exampleVersion?: string, onPilotEvent?: PilotEventLogger,
+  pilotEvaluationAllowed?: boolean
 }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [openIndex, setOpenIndex] = useState<number | null>(null)
@@ -71,7 +73,8 @@ export function PurchaseTable({ items, applicationId, attemptId, exampleCode, ex
                     <small className="muted">Уверенность сопоставления МНН: {Math.round(item.match_confidence * 100)}%</small>}
                   {item.checks.map((check, checkIndex) => <CheckBlock key={checkIndex} check={check}
                     applicationId={applicationId} attemptId={attemptId}
-                    exampleCode={exampleCode} exampleVersion={exampleVersion} onPilotEvent={onPilotEvent}/>)}
+                    exampleCode={exampleCode} exampleVersion={exampleVersion} onPilotEvent={onPilotEvent}
+                    pilotEvaluationAllowed={pilotEvaluationAllowed}/>)}
                 </div>
               </td></tr>}
             </Fragment>

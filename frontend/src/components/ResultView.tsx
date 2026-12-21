@@ -32,6 +32,7 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
   const created = new Date(app.created_at)
   const independentRequired = pilotEnabled === true && pilotParticipation === true
   const [independentFinished, setIndependentFinished] = useState(!independentRequired)
+  const pilotEvaluationAllowed = independentRequired && independentFinished && Boolean(pilotAttemptId)
 
   useEffect(() => {
     onPilotEvent?.('app.card_opened', { application_id: app.id })
@@ -46,7 +47,9 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
       </div>
       <div className="actions">
         <button className="button secondary" onClick={onReset}>Новая проверка</button>
-        <button className="button secondary" disabled={busy || app.status !== 'analyzed'} onClick={onDownload}>
+        <button className="button secondary"
+          disabled={busy || app.status !== 'analyzed' || (independentRequired && !independentFinished)}
+          onClick={onDownload}>
           {busy ? 'Подготовка…' : 'Скачать отчёт Excel'}
         </button>
       </div>
@@ -88,7 +91,8 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
         </div>
       </div>
       {card.items.length ? <PurchaseTable items={card.items} applicationId={app.id} attemptId={pilotAttemptId}
-        exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion} onPilotEvent={onPilotEvent}/> : <p className="muted">Позиций нет.</p>}
+        exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion} onPilotEvent={onPilotEvent}
+        pilotEvaluationAllowed={pilotEvaluationAllowed}/> : <p className="muted">Позиций нет.</p>}
     </div>}
 
     {independentFinished && app.status === 'analyzed' && <AIReportPanel applicationId={app.id} onPilotEvent={onPilotEvent}/>} 

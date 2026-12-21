@@ -73,26 +73,7 @@ function Workspace() {
   }
 
   async function confirmPilotParticipation() {
-    try {
-      const attempt = await createPilotAttempt(
-        {
-          pilot_id: import.meta.env.VITE_PILOT_ID ?? 'pilot',
-          example_code: import.meta.env.VITE_PILOT_EXAMPLE_CODE ?? 'unspecified',
-          example_version: import.meta.env.VITE_PILOT_EXAMPLE_VERSION ?? 'unspecified',
-        },
-        new AbortController().signal,
-      )
-      setPilotAttemptId(attempt.id)
-      setPilotExampleCode(attempt.example_code)
-      setPilotExampleVersion(attempt.example_version)
-      pilotSequence.current = 0
-      setPilotParticipation(true)
-      pilotEvent('app.notice_seen', { notice_version: pilotNoticeVersion }, attempt.id)
-      pilotEvent('app.participation_confirmed', {}, attempt.id)
-    } catch {
-      setMessage('Не удалось включить сбор данных пилота. Можно продолжить без него.')
-      setPilotParticipation(false)
-    }
+    setPilotParticipation(true)
   }
 
   async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>,
@@ -153,6 +134,7 @@ function Workspace() {
     setResult(null)
     void request(async signal => {
       let attemptId: string | undefined
+      const hadAttempt = Boolean(pilotAttemptId)
       if (pilotEnabled && pilotParticipation === true) {
         const attempt = await createPilotAttempt(
           { pilot_id: import.meta.env.VITE_PILOT_ID ?? 'pilot',
@@ -165,6 +147,10 @@ function Workspace() {
         setPilotExampleCode(attempt.example_code)
         setPilotExampleVersion(attempt.example_version)
         pilotSequence.current = 0
+        if (!hadAttempt) {
+          pilotEvent('app.notice_seen', { notice_version: pilotNoticeVersion }, attempt.id)
+          pilotEvent('app.participation_confirmed', {}, attempt.id)
+        }
       }
       pilotEvent('app.upload_started', {}, attemptId ?? undefined)
       return uploadApplication(file, signal, attemptId ?? undefined)

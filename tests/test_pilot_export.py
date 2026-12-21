@@ -82,3 +82,41 @@ def test_pilot_metrics_cover_comparison_retries_and_completion() -> None:
     assert metrics["pairs"]["independent_skips"] == 1
     assert metrics["category_a_citation"]["yes"] == 1
     assert metrics["completion"]["without_help"] == 1
+
+
+def test_pilot_metrics_count_repeat_category_disagreement() -> None:
+    metrics = build_pilot_metrics(
+        [],
+        [
+            {
+                "actor_user_id": "u1",
+                "attempt_id": "a1",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "shown",
+                "shown_category": "А",
+                "backend_revision": "b",
+                "ai_revision": "i",
+                "reference_version": "r",
+            },
+            {
+                "actor_user_id": "u1",
+                "attempt_id": "a2",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "shown",
+                "shown_category": "Б",
+                "backend_revision": "b",
+                "ai_revision": "i",
+                "reference_version": "r",
+            },
+        ],
+        [],
+    )
+    assert metrics["pairs"]["repeat_comparisons"] == {
+        "groups": 1,
+        "consistent": 0,
+        "disagreements": 1,
+    }

@@ -26,9 +26,11 @@ export function CheckLine({ check }: { check: CheckDetails }) {
 }
 
 // Полное описание одной проверки: показывается по кнопке «Подробнее».
-export function CheckBlock({ check, applicationId, attemptId, exampleCode, exampleVersion, onPilotEvent }: {
+export function CheckBlock({ check, applicationId, attemptId, exampleCode, exampleVersion, onPilotEvent,
+  pilotEvaluationAllowed }: {
   check: CheckDetails, applicationId?: string, attemptId?: string | null,
-  exampleCode?: string, exampleVersion?: string, onPilotEvent?: PilotEventLogger
+  exampleCode?: string, exampleVersion?: string, onPilotEvent?: PilotEventLogger,
+  pilotEvaluationAllowed?: boolean
 }) {
   const { main, quote } = splitComment(check.comment)
   return <section className="check-block">
@@ -50,7 +52,7 @@ export function CheckBlock({ check, applicationId, attemptId, exampleCode, examp
       <div><dt>Источник</dt><dd>{check.source ? <LinkedText text={check.source}/> : 'не указан'}</dd></div>
       <div><dt>Версия справочника</dt><dd>{check.reference_version ?? 'не указана'}</dd></div>
     </dl>
-    {applicationId && check.item_id && check.diagnosis_id &&
+    {applicationId && attemptId && check.item_id && check.diagnosis_id && pilotEvaluationAllowed &&
       <PilotEvaluationForm applicationId={applicationId} attemptId={attemptId}
         itemId={check.item_id} diagnosisId={check.diagnosis_id}
         exampleCode={exampleCode} exampleVersion={exampleVersion} onPilotEvent={onPilotEvent}/>}

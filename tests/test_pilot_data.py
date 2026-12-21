@@ -39,6 +39,12 @@ def test_metadata_requires_alias_secret() -> None:
         PilotDataSettings(mode="metadata")
 
 
+def test_collection_mode_accepts_documented_environment_name(monkeypatch) -> None:
+    monkeypatch.setenv("TEST_DATA_COLLECTION_MODE", "metadata")
+    monkeypatch.setenv("TEST_DATA_PARTICIPANT_ALIAS_SECRET", "x" * 32)
+    assert PilotDataSettings().mode == "metadata"
+
+
 def test_participant_alias_is_stable_and_pseudonymous() -> None:
     settings = PilotDataSettings(mode="metadata", participant_alias_secret=SecretStr("x" * 32))
     first = participant_alias("user-id", settings)
