@@ -1,0 +1,39 @@
+"""Dry-run и явная очистка просроченных данных пилота."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import UTC, datetime
+
+from app.config import get_test_data_settings
+from app.services.pilot_retention import purge_expired, retention_cutoff, retention_dry_run
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Очистить просроченные данные пилота.")
+    parser.add_argument("--before", help="UTC ISO-время, до которого удалить данные")
+    parser.add_argument("--execute", action="store_true", help="Применить удаление")
+    args = parser.parse_args()
+    settings = get_test_data_settings()
+    before = (
+        datetime.fromisoformat(args.before)
+        if args.before
+        else retention_cutoff(settings.retention_days)
+    )
+    if before.tzinfo is None:
+        before = before.replace(tzinfo=UTC)
+    from app.db.session import SessionLocal
+
+    with SessionLocal() as session:
+        result = (
+            purge_expired(session, before)
+            if args.execute
+            else retention_dry_run(session, before)
+        )
+    mode = "deleted" if args.execute else "dry_run"
+    print(f"mode={mode} before={before.isoformat()} counts={result}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

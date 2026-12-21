@@ -155,6 +155,7 @@ class PilotDataSettings(BaseSettings):
     event_catalog_version: Literal["ux.1"] = "ux.1"
     max_event_payload_bytes: int = Field(default=1024, gt=0, le=1024)
     max_events_per_batch: int = Field(default=50, gt=0, le=50)
+    retention_days: int = Field(default=30, gt=0)
 
     @model_validator(mode="after")
     def validate_metadata_secret(self) -> "PilotDataSettings":
