@@ -226,6 +226,7 @@ def downgrade() -> None:
             "pilot_evaluations_actor_user_id_fkey",
             "pilot_evaluations_session_id_fkey",
         ),
+        "pilot_task_feedback": ("pilot_task_feedback_actor_user_id_fkey",),
         "user_capabilities": (
             "user_capabilities_user_id_fkey",
             "user_capabilities_granted_by_fkey",
