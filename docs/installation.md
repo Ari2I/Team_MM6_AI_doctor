@@ -271,8 +271,8 @@ dc_customer config --quiet
 dc_customer build api web clinical-sync
 dc_customer up -d --wait --wait-timeout 180 db
 dc_customer run --rm --no-deps api alembic upgrade head
-dc_customer exec -it api python -m app.scripts.create_admin admin
-dc_customer exec -it api python -m app.scripts.user_admin create secretary --role secretary
+dc_customer run --rm --no-deps api python -m app.scripts.create_admin admin
+dc_customer run --rm --no-deps api python -m app.scripts.user_admin create secretary --role secretary
 dc_customer run --rm --no-deps clinical-sync python -m llm_rag.clinical_rag.sync
 test -s "$RAG_CLINICAL_HOST_DIR/current.json"
 dc_customer up -d --wait --wait-timeout 180 api web clinical-sync
