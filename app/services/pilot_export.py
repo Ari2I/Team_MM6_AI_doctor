@@ -81,19 +81,24 @@ def build_pilot_metrics(
     independent = [row for row in evaluations if row.get("phase") == "independent"]
     shown = [row for row in evaluations if row.get("phase") == "shown"]
     after_view = [row for row in evaluations if row.get("phase") == "after_view"]
-    pair_keys = {
-        (row.get("example_code"), row.get("example_version"), row.get("pair_code"))
-        for row in evaluations
-    }
+
+    def identity(row: dict[str, Any]) -> tuple[object, ...]:
+        return (
+            row.get("actor_user_id"),
+            row.get("attempt_id"),
+            row.get("example_code"),
+            row.get("example_version"),
+            row.get("pair_code"),
+            row.get("result_fingerprint"),
+        )
+
+    pair_keys = {identity(row) for row in evaluations}
     comparable = [
         row
         for row in independent
         if _non_empty(row.get("category"))
         and any(
-            shown_row.get("example_code") == row.get("example_code")
-            and shown_row.get("example_version") == row.get("example_version")
-            and shown_row.get("pair_code") == row.get("pair_code")
-            and _non_empty(shown_row.get("shown_category"))
+            identity(shown_row) == identity(row) and _non_empty(shown_row.get("shown_category"))
             for shown_row in shown
         )
     ]
@@ -102,10 +107,7 @@ def build_pilot_metrics(
         displayed = next(
             shown_row
             for shown_row in shown
-            if shown_row.get("example_code") == row.get("example_code")
-            and shown_row.get("example_version") == row.get("example_version")
-            and shown_row.get("pair_code") == row.get("pair_code")
-            and _non_empty(shown_row.get("shown_category"))
+            if identity(shown_row) == identity(row) and _non_empty(shown_row.get("shown_category"))
         )
         if row.get("category") == displayed.get("shown_category"):
             matches += 1

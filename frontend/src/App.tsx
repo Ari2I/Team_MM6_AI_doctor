@@ -152,12 +152,13 @@ function Workspace() {
     if (!file) return
     setResult(null)
     void request(async signal => {
-      let attemptId = pilotAttemptId
-      if (pilotEnabled && pilotParticipation === true && !attemptId) {
+      let attemptId: string | undefined
+      if (pilotEnabled && pilotParticipation === true) {
         const attempt = await createPilotAttempt(
           { pilot_id: import.meta.env.VITE_PILOT_ID ?? 'pilot',
             example_code: import.meta.env.VITE_PILOT_EXAMPLE_CODE ?? 'unspecified',
-            example_version: import.meta.env.VITE_PILOT_EXAMPLE_VERSION ?? 'unspecified' }, signal,
+            example_version: import.meta.env.VITE_PILOT_EXAMPLE_VERSION ?? 'unspecified',
+            retry_of: pilotAttemptId ?? undefined }, signal,
         )
         attemptId = attempt.id
         setPilotAttemptId(attempt.id)

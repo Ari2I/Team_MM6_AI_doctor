@@ -10,10 +10,11 @@ type Props = {
   exampleVersion?: string
   items: ItemDetails[]
   onPilotEvent?: PilotEventLogger
+  onFinished?: () => void
 }
 
 export function IndependentEvaluationPanel({ applicationId, attemptId, exampleCode = 'unspecified',
-  exampleVersion = 'unspecified', items, onPilotEvent }: Props) {
+  exampleVersion = 'unspecified', items, onPilotEvent, onFinished }: Props) {
   const pairs = items.flatMap(item => item.checks
     .filter(check => check.item_id && check.diagnosis_id)
     .map(check => ({ item, check, key: `${check.item_id}:${check.diagnosis_id}` })))
@@ -34,6 +35,7 @@ export function IndependentEvaluationPanel({ applicationId, attemptId, exampleCo
       setSaved(new Set(pairs.map(pair => pair.key)))
       setStatus('Независимые оценки сохранены.')
       onPilotEvent?.('app.completed', { phase: 'independent' })
+      onFinished?.()
     } catch {
       setStatus('Не удалось сохранить оценки. Повторите попытку.')
     }
@@ -59,8 +61,14 @@ export function IndependentEvaluationPanel({ applicationId, attemptId, exampleCo
         </select>
       </label>
     </div>)}
-    <button className="button primary" disabled={status === 'Отправляем…' || saved.size === pairs.length}
-      onClick={() => { void save() }}>Сохранить и продолжить</button>
+    <div className="actions">
+      <button className="button primary" disabled={status === 'Отправляем…' || saved.size === pairs.length}
+        onClick={() => { void save() }}>Сохранить и продолжить</button>
+      <button className="button secondary" disabled={status === 'Отправляем…'}
+        onClick={() => { setStatus('Независимая оценка пропущена.'); onFinished?.() }}>
+        Пропустить
+      </button>
+    </div>
     {status && <small role="status">{status}</small>}
   </section>
 }

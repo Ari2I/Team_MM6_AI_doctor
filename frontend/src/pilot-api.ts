@@ -24,7 +24,7 @@ export async function pilotConfig(signal: AbortSignal): Promise<PilotConfig> {
 }
 
 export async function createPilotAttempt(
-  body: { pilot_id: string, example_code: string, example_version: string }, signal: AbortSignal,
+  body: { pilot_id: string, example_code: string, example_version: string, retry_of?: string }, signal: AbortSignal,
 ): Promise<PilotAttempt> {
   const response = await fetchApi('/pilot/attempts', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,

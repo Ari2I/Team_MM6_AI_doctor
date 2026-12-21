@@ -251,9 +251,9 @@ def create_application(
 ) -> ApplicationCard | JSONResponse:
     started = monotonic()
     pilot_attempt = None
-    if get_test_data_settings().mode == "metadata":
-        if user is None or attempt_id is None:
-            return _error("pilot_attempt_required", "Не удалось определить попытку тестирования.")
+    if get_test_data_settings().mode == "metadata" and attempt_id is not None:
+        if user is None:
+            return JSONResponse(status_code=404, content=application_not_found())
         pilot_attempt = session.scalar(
             select(PilotAttempt).where(
                 PilotAttempt.id == attempt_id,

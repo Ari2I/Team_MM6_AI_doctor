@@ -150,7 +150,10 @@ class PilotDataSettings(BaseSettings):
         env_prefix="TEST_DATA_", env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore"
     )
 
-    mode: Literal["off", "metadata"] = "off"
+    mode: Literal["off", "metadata"] = Field(
+        default="off",
+        validation_alias=AliasChoices("mode", "TEST_DATA_COLLECTION_MODE", "TEST_DATA_MODE"),
+    )
     participant_alias_secret: SecretStr | None = None
     event_catalog_version: Literal["ux.1"] = "ux.1"
     max_event_payload_bytes: int = Field(default=1024, gt=0, le=1024)

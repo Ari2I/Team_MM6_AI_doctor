@@ -220,6 +220,24 @@ def record_events(
     return {"accepted": len(body.events), "duplicates": 0}
 
 
+def _pilot_export_query(
+    table: type[object],
+    timestamp_column: object,
+    from_time: datetime,
+    to_time: datetime,
+    pilot_id: str | None,
+):
+    query = select(table).where(timestamp_column >= from_time, timestamp_column <= to_time)
+    if pilot_id is not None:
+        if table is PilotAttempt:
+            query = query.where(PilotAttempt.pilot_id == pilot_id)
+        else:
+            query = query.join(PilotAttempt, table.attempt_id == PilotAttempt.id).where(
+                PilotAttempt.pilot_id == pilot_id
+            )
+    return query
+
+
 @router.get(
     "/export",
     response_class=StreamingResponse,
@@ -234,6 +252,7 @@ def export_pilot_data(
     kind: str = Query("events", pattern="^(attempts|events|evaluations|traces)$"),
     format: str = Query("csv", pattern="^(csv|jsonl|zip)$"),
     limit: int = Query(10000, ge=1, le=100000),
+    pilot_id: str | None = Query(None, max_length=128),
 ) -> StreamingResponse:
     now = datetime.now(UTC)
     if from_time is None or to_time is None or to_time < from_time:
@@ -262,6 +281,7 @@ def export_pilot_data(
             "from": from_time.isoformat(),
             "to": to_time.isoformat(),
             "limit": limit,
+            "pilot_id": pilot_id,
             "tables": {},
         }
         dictionary: dict[str, object] = {
@@ -308,8 +328,7 @@ def export_pilot_data(
             ):
                 timestamp_column = table.started_at if name == "attempts" else table.created_at
                 table_rows = session.scalars(
-                    select(table)
-                    .where(timestamp_column >= from_time, timestamp_column <= to_time)
+                    _pilot_export_query(table, timestamp_column, from_time, to_time, pilot_id)
                     .order_by(timestamp_column, table.id)
                     .limit(limit + 1)
                 ).all()
@@ -361,8 +380,7 @@ def export_pilot_data(
     model = models[kind]
     timestamp = model.started_at if kind == "attempts" else model.created_at
     rows = session.scalars(
-        select(model)
-        .where(timestamp >= from_time, timestamp <= to_time)
+        _pilot_export_query(model, timestamp, from_time, to_time, pilot_id)
         .order_by(timestamp, model.id)
         .limit(limit + 1)
     ).all()
@@ -564,22 +582,23 @@ def create_evaluation(
     )
     fingerprint = None
     shown: dict[str, object] = {}
-    if body.phase in {"shown", "after_view"}:
-        report = session.get(ApplicationAIResult, application_id)
-        if report is None:
-            raise pilot_error("report_not_ready", 409)
+    report = session.get(ApplicationAIResult, application_id)
+    if body.phase in {"shown", "after_view"} and report is None:
+        raise pilot_error("report_not_ready", 409)
+    if report is not None:
         fingerprint = sha256(
             f"{report.saved_at.isoformat()}:{report.backend_revision}:{report.ai_revision}".encode()
         ).hexdigest()
-        shown = next(
-            (
-                value
-                for value in report.checks
-                if value.get("item_id") == str(body.item_id)
-                and value.get("diagnosis_id") == str(body.diagnosis_id)
-            ),
-            {},
-        )
+        if body.phase in {"shown", "after_view"}:
+            shown = next(
+                (
+                    value
+                    for value in report.checks
+                    if value.get("item_id") == str(body.item_id)
+                    and value.get("diagnosis_id") == str(body.diagnosis_id)
+                ),
+                {},
+            )
     evaluation = PilotEvaluation(
         attempt_id=body.attempt_id,
         actor_user_id=user.id,
@@ -602,10 +621,8 @@ def create_evaluation(
         review_required=check.needs_review,
         empty_category_reason=(shown.get("reasons") or [None])[0],
         generation_mode=shown.get("generation_mode"),
-        backend_revision=(
-            report.backend_revision if body.phase in {"shown", "after_view"} else None
-        ),
-        ai_revision=(report.ai_revision if body.phase in {"shown", "after_view"} else None),
+        backend_revision=(report.backend_revision if report is not None else None),
+        ai_revision=(report.ai_revision if report is not None else None),
         reference_version=check.reference_version,
         seen_before=body.seen_before,
         rating=body.rating,

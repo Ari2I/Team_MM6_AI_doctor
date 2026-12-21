@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import type { ApplicationCard } from '../contract'
 import { itemNeedsReview, money } from '../lib/labels'
 import { IssueList } from './Notices'
@@ -30,6 +30,8 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
   const reviewCount = card.items.filter(itemNeedsReview).length
   const versions = [...new Set(card.items.flatMap(item => item.checks.map(check => check.reference_version)).filter(Boolean))]
   const created = new Date(app.created_at)
+  const independentRequired = pilotEnabled === true && pilotParticipation === true
+  const [independentFinished, setIndependentFinished] = useState(!independentRequired)
 
   useEffect(() => {
     onPilotEvent?.('app.card_opened', { application_id: app.id })
@@ -60,22 +62,23 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
       <div className="kpi"><small>Требуют проверки</small><strong>{reviewCount} из {card.items.length}</strong></div>
     </div>
 
-    <SummaryCard card={card}/>
+    {independentFinished && <SummaryCard card={card}/>} 
 
     {pilotEnabled && pilotParticipation === true && <IndependentEvaluationPanel
       applicationId={app.id} attemptId={pilotAttemptId} exampleCode={pilotExampleCode}
-      exampleVersion={pilotExampleVersion} items={card.items} onPilotEvent={onPilotEvent}/>}
+      exampleVersion={pilotExampleVersion} items={card.items} onPilotEvent={onPilotEvent}
+      onFinished={() => setIndependentFinished(true)}/>} 
 
-    {app.reference_is_synthetic === true && <div className="notice warn">
+    {independentFinished && app.reference_is_synthetic === true && <div className="notice warn">
       Использован синтетический справочник. Результат требует проверки по рабочим источникам.
     </div>}
-    {app.warning_message && <div className="notice warn"><strong>Предупреждение</strong><p>{app.warning_message}</p></div>}
-    {card.issues.length > 0 && <details className="notice warn" open>
+    {independentFinished && app.warning_message && <div className="notice warn"><strong>Предупреждение</strong><p>{app.warning_message}</p></div>}
+    {independentFinished && card.issues.length > 0 && <details className="notice warn" open>
       <summary>Замечания к Excel · {card.issues.length}</summary>
       <IssueList issues={card.issues}/>
     </details>}
 
-    <div className="card table-card">
+    {independentFinished && <div className="card table-card">
       <div className="table-head">
         <h3>Позиции заявки</h3>
         <div className="diagnosis-chips" aria-label="Диагнозы заявки">
@@ -86,10 +89,10 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
       </div>
       {card.items.length ? <PurchaseTable items={card.items} applicationId={app.id} attemptId={pilotAttemptId}
         exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion} onPilotEvent={onPilotEvent}/> : <p className="muted">Позиций нет.</p>}
-    </div>
+    </div>}
 
-    {app.status === 'analyzed' && <AIReportPanel applicationId={app.id} onPilotEvent={onPilotEvent}/>}
-    {pilotEnabled && pilotParticipation === true && pilotAttemptId && <PilotCompletionForm
+    {independentFinished && app.status === 'analyzed' && <AIReportPanel applicationId={app.id} onPilotEvent={onPilotEvent}/>} 
+    {independentFinished && pilotEnabled && pilotParticipation === true && pilotAttemptId && <PilotCompletionForm
       attemptId={pilotAttemptId} exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion}
       onPilotEvent={onPilotEvent}/>}
 
