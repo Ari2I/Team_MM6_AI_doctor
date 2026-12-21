@@ -4,7 +4,7 @@
 
 ## Что публикуется
 
-Render запускает один Docker-контейнер. Внутри контейнера работают один worker `uvicorn` на `127.0.0.1:8000` и один процесс nginx на `0.0.0.0:$PORT`. В образ попадает frontend из `frontend/`, backend, миграции и `data/reference/` с демо-справочником. `AI_MODE=template` оставляет только обычные зависимости backend. Пакет `ai-network` и GigaChat в этот образ не устанавливаются и не включаются.
+Render запускает один Docker-контейнер. Внутри контейнера работают один worker `uvicorn` на `127.0.0.1:8000` и один процесс nginx на `0.0.0.0:$PORT`. В образ попадают frontend в режиме `accounts`, backend, миграции и библиотека `ai/src` с optional-зависимостями `ai-network`. `AI_MODE=network` вызывает GigaChat, EmbeddingsGigaR, ГРЛС и рубрикатор клинических рекомендаций Минздрава через существующий сетевой фасад. Во внешнюю модель передаётся только разрешённый деперсонифицированный минимум, файлы заявок не отправляются.
 
 Render обычно передаёт web-сервису `PORT`. В образе задано значение по умолчанию `10000`, которое совпадает с распространённым значением Render. Фактическое значение из панели всегда имеет приоритет. TLS терминируется на стороне Render, а локальный nginx передаёт `X-Forwarded-Proto` и `X-Forwarded-For` в uvicorn. Uvicorn доверяет forwarded-заголовкам только от локального nginx.
 
@@ -20,20 +20,30 @@ Render обычно передаёт web-сервису `PORT`. В образе 
 
 ### Переменные окружения
 
-- `DATABASE_URL` или `POSTGRES_URL` — Internal Database URL из PostgreSQL Render. Приложение принимает `postgres://`, `postgresql://` и `postgresql+psycopg://`, приводит первые два варианта к `postgresql+psycopg://` и сохраняет параметры URL, включая `sslmode`.
-- `WEB_USER` — имя Basic Auth пользователя.
-- `WEB_PASSWORD` — пароль Basic Auth. Значение обязательно, контейнер откажется запускаться без него.
-- `AUTH_MODE` — `basic`.
-- `AI_MODE` — `template`.
-- `BOOTSTRAP_DEMO_REFERENCE` — `true`, чтобы импортировать `data/reference/demo.json`, только если в БД нет активной версии справочника. Для повторного старта импорт пропускается.
-- `PORT` — порт Render. Обычно его задаёт платформа автоматически, поэтому вручную задавать его не требуется.
-- `DB_WAIT_TIMEOUT_SECONDS` — необязательное время ожидания БД перед миграциями.
-- `AUTH_COOKIE_SECURE` — `true` для стенда с TLS.
+- `DATABASE_URL` или `POSTGRES_URL` — Internal Database URL из PostgreSQL Render.
+- `AUTH_MODE` — `accounts`.
+- `AUTH_LOGIN_KEY_HASH_SECRET` — случайная секретная строка не короче 32 байт.
+- `AUTH_TRUSTED_ORIGINS` — публичный HTTPS origin сервиса Render, например `https://<service>.onrender.com`.
+- `AUTH_COOKIE_SECURE` — `true`.
 - `AUTH_DEV_ALLOW_INSECURE_COOKIE` — `false`.
-- `AUTH_SECURITY_HEADERS_PROFILE` — `production`, если приложение использует cookie-настройки production.
-- `AUTH_TRUSTED_ORIGINS` — публичный HTTPS origin стенда, если этот параметр нужен текущему профилю backend.
+- `AUTH_SECURITY_HEADERS_PROFILE` — `production`.
+- `AI_MODE` — `network`.
+- `AI_USE_BACKEND_REFERENCE` — `false`, чтобы анализ использовал сетевой фасад и официальные источники.
+- `AI_APPLICATION_TIMEOUT_SECONDS` — `240`.
+- `AI_BACKEND_REVISION` — полный 40-символьный SHA backend-коммита.
+- `AI_LIBRARY_REVISION` — полный 40-символьный SHA последнего коммита в `ai/src`.
+- `RAG_DATA_DIR` — `/var/lib/vrach/rag`. Каталог временный, но нужен для кэша ГРЛС, клинических источников и эмбеддингов во время работы контейнера.
+- `GIGACHAT_CREDENTIALS` или `GIGACHAT_ACCESS_TOKEN` — один способ авторизации для генерации GigaChat.
+- `GIGACHAT_SCOPE` — подтверждённый scope доступа, обычно `GIGACHAT_API_B2B` или `GIGACHAT_API_CORP`.
+- `GIGACHAT_MODEL` — модель, доступная для выданного scope, например `GigaChat-2`.
+- `GIGACHAT_EMBEDDING_CREDENTIALS` или `GIGACHAT_EMBEDDING_ACCESS_TOKEN` — отдельный или разрешённый тем же доступом способ авторизации для embeddings.
+- `GIGACHAT_EMBEDDING_SCOPE` — корпоративный scope `GIGACHAT_API_B2B` или `GIGACHAT_API_CORP`.
+- `GIGACHAT_EMBEDDING_MODEL` — `EmbeddingsGigaR`, если это имя доступно в проекте.
+- `GIGACHAT_CA_BUNDLE_FILE` — путь к Secret File с CA bundle, например `/etc/ssl/certs/gigachat-ca.pem`.
+- `BOOTSTRAP_DEMO_REFERENCE` — `false` для сетевого режима. Сетевой фасад использует источники Минздрава и не подменяется демонстрационным backend-справочником.
+- `DB_WAIT_TIMEOUT_SECONDS` — `60`.
 
-Ключи GigaChat, `GIGACHAT_*`, `AI_MODE=network` и внешнюю AI-сеть для этого стенда не задавайте. `ALLOW_NO_AUTH=true` не используйте.
+Не задавайте `WEB_USER`, `WEB_PASSWORD`, `ALLOW_NO_AUTH` или значения секретов `GIGACHAT_*` через обычный текстовый файл или Git. Секреты вводите в защищённых полях Render. `PORT` Render задаёт автоматически.
 
 Internal Database URL работает только для сервисов в том же регионе и не требует выхода через публичный адрес. Для локальной проверки или сервиса в другом регионе используйте External Database URL и сверяйте требуемый SSL-параметр. Internal и External URL нельзя публиковать в логах или коммитах.
 
@@ -42,8 +52,8 @@ Internal Database URL работает только для сервисов в �
 После сохранения переменных запустите первый deploy из панели и дождитесь успешной проверки `/health`. Затем проверьте следующее.
 
 1. Откройте `/health` без учётных данных. Ожидается HTTP 200.
-2. Откройте корень стенда. Ожидается запрос Basic Auth.
-3. Введите `WEB_USER` и `WEB_PASSWORD` и откройте SPA.
+2. Откройте корень стенда. Ожидается форма входа приложения.
+3. Войдите пользователем, созданным после миграций, и откройте SPA.
 4. Загрузите синтетическую книгу из `data/demo/`, например `correct.xlsx` или `two_diagnoses.xlsx`.
 5. Откройте карточку результата и скачайте отчёт Excel.
 6. Убедитесь, что в результате присутствует дисклеймер о рекомендательном характере, а демонстрационный справочник помечен как синтетический.
@@ -58,8 +68,10 @@ Internal Database URL работает только для сервисов в �
 - **Миграции не применились** — проверьте Internal Database URL, регион и доступность базы, затем посмотрите только сообщение о миграции в логах.
 - **БД недоступна** — проверьте срок жизни бесплатной БД и отсутствие пробелов или кавычек в переменной URL.
 - **502 после пробуждения** — подождите завершения холодного старта и проверьте `/health`. Если 502 сохраняется, проверьте состояние обоих процессов в deploy logs.
-- **Нехватка памяти** — оставьте `AI_MODE=template`, не используйте `ai-network`, один worker uvicorn и один worker nginx.
+- **Нехватка памяти** — сетевой режим тяжелее template. Оставьте один worker uvicorn, один worker nginx и увеличьте тайм-ауты только при необходимости.
 - **401 на health check** — проверьте, что `/health` совпадает с указанным путём и в конфигурации есть `auth_basic off` для этого location.
+- **Форма входа не открывается** — проверьте `AUTH_MODE=accounts`, `AUTH_TRUSTED_ORIGINS` с точным HTTPS origin и создание первого пользователя.
+- **ИИ возвращает AI_UNAVAILABLE** — проверьте оба GigaChat-доступа, scope, CA Secret File, SHA ревизий и наличие доступа к ГРЛС/Минздраву.
 
 ## Не проверено и требует сверки с документацией Render
 
@@ -69,6 +81,10 @@ Internal Database URL работает только для сервисов в �
 - Точное требование совпадения регионов для Internal Database URL и список допустимых параметров SSL для конкретной базы.
 - Текущие названия пунктов панели Render, доступность Docker Web Service на Free и поведение health check во время пробуждения.
 
+## Первый пользователь accounts
+
+После первого успешного запуска выполните в Render Shell или одноразовой административной команде контейнера существующий скрипт `python -m app.scripts.create_admin`. Он запросит логин и пароль интерактивно. Не передавайте пароль аргументом и не записывайте его в переменную или лог.
+
 ## Локальная проверка без записи секретов в файлы
 
 Команды ниже выполняйте в отдельном терминале. Используйте синтетические данные. Не помещайте секреты в `.env`, shell history или вывод отчёта.
@@ -77,15 +93,24 @@ Internal Database URL работает только для сервисов в �
 read -r POSTGRES_DB
 read -r POSTGRES_USER
 read -r -s POSTGRES_PASSWORD
-export POSTGRES_PASSWORD
-read -r WEB_USER
-read -r -s WEB_PASSWORD
-export WEB_PASSWORD
-export POSTGRES_DB POSTGRES_USER WEB_USER AUTH_MODE AI_MODE BOOTSTRAP_DEMO_REFERENCE
-export AUTH_MODE=basic AI_MODE=template BOOTSTRAP_DEMO_REFERENCE=true
-export WEB_USER
+export POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+read -r AUTH_LOGIN_KEY_HASH_SECRET
+export AUTH_LOGIN_KEY_HASH_SECRET
+read -r AUTH_TRUSTED_ORIGINS
+export AUTH_TRUSTED_ORIGINS
+export AUTH_MODE=accounts AI_MODE=network AI_USE_BACKEND_REFERENCE=false
+export AI_APPLICATION_TIMEOUT_SECONDS=240 RAG_DATA_DIR=/var/lib/vrach/rag
+export BOOTSTRAP_DEMO_REFERENCE=false
+export AI_BACKEND_REVISION=<backend-sha>
+export AI_LIBRARY_REVISION=<ai-sha>
 
-docker build --target template -t vrach-render:test .
+# Секреты GigaChat вводите скрыто в текущем терминале.
+read -r -s GIGACHAT_CREDENTIALS
+export GIGACHAT_CREDENTIALS GIGACHAT_SCOPE=GIGACHAT_API_B2B
+read -r -s GIGACHAT_EMBEDDING_CREDENTIALS
+export GIGACHAT_EMBEDDING_CREDENTIALS GIGACHAT_EMBEDDING_SCOPE=GIGACHAT_API_B2B
+
+docker build --target render -t vrach-render:network .
 ```
 
 Для запуска с PostgreSQL используйте существующий Compose только как локальную БД и не запускайте Docker автоматически от имени помощника. Вариант с временными переменными терминала выглядит так.
@@ -93,12 +118,14 @@ docker build --target template -t vrach-render:test .
 ```sh
 export POSTGRES_DB POSTGRES_USER
 export WEB_PORT=18081
-export ALLOW_NO_AUTH=false
 
 docker compose up -d db
 docker run --rm --name vrach-render-dbwait --network <compose-network> \
   -e POSTGRES_HOST=db -e POSTGRES_PORT=5432 -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
-  -e WEB_USER -e WEB_PASSWORD -e AUTH_MODE -e AI_MODE \
+  -e AUTH_MODE -e AI_MODE -e AI_USE_BACKEND_REFERENCE \
+  -e AI_APPLICATION_TIMEOUT_SECONDS -e AI_BACKEND_REVISION -e AI_LIBRARY_REVISION \
+  -e GIGACHAT_CREDENTIALS -e GIGACHAT_SCOPE \
+  -e GIGACHAT_EMBEDDING_CREDENTIALS -e GIGACHAT_EMBEDDING_SCOPE \
   -e BOOTSTRAP_DEMO_REFERENCE -e PORT=10000 \
   -p 18081:10000 vrach-render:test
 ```
@@ -110,14 +137,13 @@ docker run --rm --name vrach-render-dbwait --network <compose-network> \
 ```sh
 curl -i http://127.0.0.1:18081/health
 curl -i http://127.0.0.1:18081/applications
-curl -i -u "$WEB_USER:$WEB_PASSWORD" http://127.0.0.1:18081/
-curl -sS -u "$WEB_USER:$WEB_PASSWORD" -F file=@data/demo/correct.xlsx http://127.0.0.1:18081/applications
-curl -sS -u "$WEB_USER:$WEB_PASSWORD" -o report.xlsx http://127.0.0.1:18081/applications/<id>/report.xlsx
+# В accounts сначала создайте пользователя и выполните вход через браузер.
+# Для API используйте cookie сессии, не Basic Auth.
 docker stats --no-stream vrach-render-dbwait
 docker image inspect vrach-render:test --format '{{.Size}}'
 ```
 
-Ожидается `/health` 200 без пароля, API без пароля 401, успешный Basic Auth 200, загрузка с JSON-карточкой и скачивание `.xlsx`. После проверки остановите контейнер и удалите только созданные ресурсы.
+Ожидается `/health` 200 без пароля, форма входа accounts, загрузка синтетической книги после входа и скачивание `.xlsx`. После проверки остановите контейнер и удалите только созданные ресурсы.
 
 ```sh
 docker stop vrach-render-dbwait

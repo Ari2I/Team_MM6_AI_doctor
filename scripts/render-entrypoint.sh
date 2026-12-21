@@ -32,18 +32,26 @@ if [ "${BOOTSTRAP_DEMO_REFERENCE:-false}" = "true" ]; then
     fi
 fi
 
-if [ "${ALLOW_NO_AUTH:-false}" = "true" ]; then
+auth_mode="${AUTH_MODE:-accounts}"
+case "$auth_mode" in
+accounts)
     printf '%s\n' 'auth_basic off;' > /etc/nginx/basic-auth.conf
-else
+    ;;
+basic)
     if [ -z "${WEB_USER:-}" ] || [ -z "${WEB_PASSWORD:-}" ]; then
-        echo 'WEB_USER и WEB_PASSWORD обязательны. Для намеренного отключения укажите ALLOW_NO_AUTH=true.' >&2
+        echo 'WEB_USER и WEB_PASSWORD обязательны для AUTH_MODE=basic.' >&2
         exit 1
     fi
     umask 077
     printf '%s\n' "$WEB_PASSWORD" | htpasswd -i -B -c /etc/nginx/.htpasswd "$WEB_USER" >/dev/null 2>&1
     chmod 640 /etc/nginx/.htpasswd
     printf '%s\n' 'auth_basic "Demo access";' 'auth_basic_user_file /etc/nginx/.htpasswd;' > /etc/nginx/basic-auth.conf
-fi
+    ;;
+*)
+    echo 'AUTH_MODE должен быть accounts или basic.' >&2
+    exit 1
+    ;;
+esac
 
 port="${PORT:-10000}"
 case "$port" in
