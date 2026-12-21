@@ -138,6 +138,38 @@ class PilotEventInput(BaseModel):
         unknown = set(self.payload) - allowed
         if unknown:
             raise ValueError("Событие содержит недопустимое поле.")
+        for key, value in self.payload.items():
+            if key == "duration_ms" and (
+                isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3_600_000
+            ):
+                raise ValueError("Длительность события имеет неверный формат.")
+            if key == "rating" and (
+                isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5
+            ):
+                raise ValueError("Оценка события имеет неверный формат.")
+            if key in {"available", "automatic", "copy"} and not isinstance(value, bool):
+                raise ValueError("Булево поле события имеет неверный формат.")
+            if key in {"item_row", "pair", "source"} and not (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and 0 <= value <= 100_000
+                or isinstance(value, str)
+                and 1 <= len(value) <= 128
+            ):
+                raise ValueError("Идентификатор позиции события имеет неверный формат.")
+            if key in {
+                "application_id",
+                "error_code",
+                "item_check_id",
+                "level",
+                "notice_version",
+                "phase",
+                "reason_code",
+                "route_name",
+                "status_class",
+                "target",
+            } and (not isinstance(value, str) or not 1 <= len(value) <= 128):
+                raise ValueError("Строковое поле события имеет неверный формат.")
         return self
 
 

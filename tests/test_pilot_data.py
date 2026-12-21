@@ -66,6 +66,15 @@ def test_event_rejects_payload_key_outside_event_catalog() -> None:
         PilotEventInput.model_validate(event(payload={"route_name": "/secret"}))
 
 
+def test_event_rejects_invalid_payload_value_types() -> None:
+    with pytest.raises(ValidationError):
+        PilotEventInput.model_validate(event(payload={"rating": 6}))
+    with pytest.raises(ValidationError):
+        PilotEventInput.model_validate(
+            event(event_name="app.ai_report_opened", payload={"available": "yes"})
+        )
+
+
 def test_event_catalog_has_payload_schema_for_each_event() -> None:
     assert UX_EVENT_PAYLOAD_KEYS
     assert set(UX_EVENT_PAYLOAD_KEYS) == {
