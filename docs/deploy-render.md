@@ -74,9 +74,12 @@ Internal Database URL работает только для сервисов в �
 Команды ниже выполняйте в отдельном терминале. Используйте синтетические данные. Не помещайте секреты в `.env`, shell history или вывод отчёта.
 
 ```sh
-read -r POSTGRES_PASSWORD
+read -r POSTGRES_DB
+read -r POSTGRES_USER
+read -r -s POSTGRES_PASSWORD
 export POSTGRES_PASSWORD
-read -r WEB_PASSWORD
+read -r WEB_USER
+read -r -s WEB_PASSWORD
 export WEB_PASSWORD
 export POSTGRES_DB POSTGRES_USER WEB_USER AUTH_MODE AI_MODE BOOTSTRAP_DEMO_REFERENCE
 export AUTH_MODE=basic AI_MODE=template BOOTSTRAP_DEMO_REFERENCE=true
