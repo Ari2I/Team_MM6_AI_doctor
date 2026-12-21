@@ -9,11 +9,12 @@ import zipfile
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from queue import Full
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, tuple_
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 from starlette.responses import StreamingResponse
@@ -44,6 +45,7 @@ from app.schemas.pilot_api import (
 from app.services.audit import write_pilot_admin_event
 from app.services.capabilities import has_capability
 from app.services.pilot_data import participant_alias, stable_pair_code
+from app.services.pilot_event_queue import EventBatch, get_pilot_event_queue
 from app.services.pilot_export import build_pilot_metrics
 
 router = APIRouter(prefix="/pilot", tags=["pilot"])
@@ -166,26 +168,18 @@ def record_events(
     }
     if len(attempts) != len(attempt_ids):
         raise HTTPException(status_code=404, detail="Попытка не найдена.")
-    keys = [(event.attempt_id, event.event_id) for event in body.events]
-    existing = set(
-        session.execute(
-            select(PilotEvent.attempt_id, PilotEvent.event_id).where(
-                tuple_(PilotEvent.attempt_id, PilotEvent.event_id).in_(keys)
+    try:
+        get_pilot_event_queue().enqueue(
+            EventBatch(
+                actor_user_id=user.id,
+                events=tuple(event.model_dump() for event in body.events),
             )
-        ).all()
-    )
-    seen: set[tuple[UUID, UUID]] = set(existing)
-    new_events = []
-    for event in body.events:
-        key = (event.attempt_id, event.event_id)
-        if key in seen:
-            continue
-        seen.add(key)
-        new_events.append(PilotEvent(**event.model_dump(), actor_user_id=user.id))
-    session.add_all(new_events)
-    inserted = len(new_events)
-    session.commit()
-    return {"accepted": inserted, "duplicates": len(body.events) - inserted}
+        )
+    except Full:
+        raise HTTPException(
+            status_code=503, detail="Сбор событий временно перегружен. Повторите попытку позже."
+        ) from None
+    return {"accepted": len(body.events), "duplicates": 0}
 
 
 @router.get(
