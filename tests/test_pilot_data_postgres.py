@@ -5,9 +5,11 @@ from time import perf_counter
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import DBAPIError
 
-from app.models import PilotAttempt, PilotEvent
+from app.models import AuditEvent, PilotAttempt, PilotEvent
+from app.services.audit import write_pilot_admin_event
 from tests.test_auth_schema_postgres import add_user
 
 pytestmark = pytest.mark.skipif(
@@ -51,6 +53,30 @@ def test_pilot_migration_creates_tables_indexes_and_constraints(shared_auth_sess
     }
     assert "ck_pilot_event_payload_object" in event_checks
     assert "ck_user_capability_name" in capability_checks
+
+
+def test_pilot_audit_action_is_safe_and_allowlisted(shared_auth_session) -> None:
+    user = add_user(shared_auth_session, "pilot.audit")
+    write_pilot_admin_event(
+        shared_auth_session, "test_data.exported", actor_user_id=user.id
+    )
+    shared_auth_session.flush()
+    event = shared_auth_session.query(AuditEvent).one()
+    assert event.action == "test_data.exported"
+    assert event.details == {"schema_version": "pilot-audit.1"}
+    assert "diagnosis" not in event.details
+    assert "filename" not in event.details
+
+    with shared_auth_session.begin_nested() as savepoint:
+        with pytest.raises(DBAPIError):
+            shared_auth_session.execute(
+                text(
+                    "INSERT INTO audit_events "
+                    "(id, action, object_type, outcome, details) "
+                    "VALUES (gen_random_uuid(), 'test_data.unknown', 'audit', 'success', '{}')"
+                )
+            )
+        savepoint.rollback()
 
 
 def test_pilot_event_batch_write_p95(shared_auth_session) -> None:
