@@ -5,19 +5,11 @@ from functools import cached_property
 from html.parser import HTMLParser
 import json
 import re
-from pathlib import Path
 
 import httpx
 
 from llm_rag.integration_budget import source_timeout
-from .clinicalrecs import (
-    CatalogCandidate,
-    CachedRecommendation,
-    ClinicalRecommendation,
-    TreatmentSegment,
-    fetch_recommendation,
-    recommendations_for_diagnosis,
-)
+from .clinicalrecs import CatalogCandidate, CachedRecommendation, ClinicalRecommendation, TreatmentSegment
 
 API = "https://apicr.minzdrav.gov.ru/API.ashx"
 POPULATIONS = {1: "Взрослые", 2: "Дети", 3: "Взрослые, дети"}
@@ -73,10 +65,9 @@ class _Paragraphs(HTMLParser):
 class ClinicalSources:
     """Один каталог и одна загрузка каждой редакции в пределах заявки."""
 
-    def __init__(self, deadline=None, cache_dir: Path | None = None):
+    def __init__(self, deadline=None):
         self.deadline = deadline
         self.editions = {}
-        self.cache_dir = Path(cache_dir) if cache_dir is not None else None
 
     @cached_property
     def catalog(self):
@@ -86,18 +77,7 @@ class ClinicalSources:
         return rows
 
     def candidates(self, code, age_group):
-        try:
-            rows = self.catalog
-        except (OSError, ValueError, httpx.HTTPError):
-            if self.cache_dir is None:
-                raise
-            yield from recommendations_for_diagnosis(
-                code,
-                age_group=age_group,
-                cache_dir=self.cache_dir,
-            )
-            return
-        for row in rows:
+        for row in self.catalog:
             if row["status"] != 0 or row["apply_status"] != "Применяется":
                 continue
             codes = row["Mkb"] or []
@@ -118,17 +98,7 @@ class ClinicalSources:
         edition = candidate.edition_id
         if edition in self.editions:
             return self.editions[edition]
-        try:
-            data = _get("GetClinrec", deadline=self.deadline, id=edition)
-        except (OSError, ValueError, httpx.HTTPError):
-            if self.cache_dir is None:
-                raise
-            cached = fetch_recommendation(
-                candidate.page_url,
-                cache_dir=self.cache_dir,
-            )
-            self.editions[edition] = cached
-            return cached
+        data = _get("GetClinrec", deadline=self.deadline, id=edition)
         population = POPULATIONS.get(int(data["adult"]) + 2 * int(data["child"]))
         if (
             data["id"] != edition
