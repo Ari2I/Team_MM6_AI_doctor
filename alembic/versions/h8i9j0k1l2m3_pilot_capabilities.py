@@ -1,9 +1,9 @@
 """Явные capability-права для данных пилота."""
 
-from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
+from alembic import op
 
 revision: str = "h8i9j0k1l2m3"
 down_revision: str = "g7h8i9j0k1l2"
@@ -31,7 +31,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("user_id", "capability", name="uq_user_capability"),
         sa.CheckConstraint(
-            "capability IN ('test_data:write', 'test_data:read', 'test_data:export', 'test_data:purge')",
+            "capability IN ("
+            "'test_data:write', 'test_data:read', 'test_data:export', 'test_data:purge'"
+            ")",
             name="ck_user_capability_name",
         ),
     )
