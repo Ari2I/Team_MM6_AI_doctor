@@ -4,7 +4,12 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from app.config import PilotDataSettings
-from app.services.pilot_data import PilotEventInput, participant_alias, validate_collection_mode
+from app.services.pilot_data import (
+    PIPELINE_STAGES,
+    PilotEventInput,
+    participant_alias,
+    validate_collection_mode,
+)
 
 
 def event(**changes: object) -> dict[str, object]:
@@ -52,6 +57,12 @@ def test_event_rejects_content_fields() -> None:
 def test_event_rejects_nested_content_fields() -> None:
     with pytest.raises(ValidationError):
         PilotEventInput.model_validate(event(payload={"details": {"quote": "text"}}))
+
+
+def test_pipeline_catalog_contains_observed_external_stages() -> None:
+    assert {"search_kr", "embeddings", "model_call", "check_evidence"}.issubset(
+        PIPELINE_STAGES
+    )
 
 
 def test_event_rejects_large_payload() -> None:
