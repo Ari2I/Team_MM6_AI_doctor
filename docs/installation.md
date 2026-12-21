@@ -206,6 +206,98 @@ Uvicorn доверяет адресу nginx `172.30.0.2`, поэтому throttl
 клиента. Не меняйте эту внутреннюю сеть без одновременного изменения
 `FORWARDED_ALLOW_IPS`.
 
+### Полное развёртывание `vrach-customer`
+
+Ниже приведён порядок запуска с чистого customer-проекта. Команды рассчитаны на
+Bash или zsh. Для PowerShell задайте те же переменные через `$env:NAME`, а
+функцию Compose замените на аналогичную функцию из раздела выше.
+
+```bash
+export VrachProject=vrach-customer
+export POSTGRES_DB=vrach_customer POSTGRES_USER=vrach_customer
+export WEB_PORT=18443
+export AUTH_MODE=accounts
+export AUTH_TRUSTED_ORIGINS='["https://vrach.example.test:18443"]'
+export AUTH_COOKIE_SECURE=true AUTH_DEV_ALLOW_INSECURE_COOKIE=false
+export AUTH_SECURITY_HEADERS_PROFILE=production
+
+export AI_MODE=network AI_USE_BACKEND_REFERENCE=false
+export API_BUILD_TARGET=ai-network AI_CORPUS_PATH=
+export AI_APPLICATION_TIMEOUT_SECONDS=240
+export AI_BACKEND_REVISION="$(git rev-parse HEAD)"
+export AI_LIBRARY_REVISION="$(git log -1 --format=%H -- ai/src/llm_rag)"
+
+export GIGACHAT_MODEL=GigaChat-2-Pro
+export GIGACHAT_SCOPE=GIGACHAT_API_PERS
+export GIGACHAT_EMBEDDING_MODEL=EmbeddingsGigaR
+export GIGACHAT_EMBEDDING_DIMENSION=2560
+export GIGACHAT_EMBEDDING_SCOPE=GIGACHAT_API_B2B
+
+export RAG_CLINICAL_HOST_DIR="$PWD/ai/.local/clinical-rag/managed"
+export RAG_REGISTRY_SOURCE="$PWD/.local/rag-data/grls/registry.json"
+export RAG_CLINICAL_CA_SOURCE="$PWD/certs/gigachat-ca.pem"
+export RAG_CLINICAL_IDS=359
+export RAG_CLINICAL_HOURS=24
+export WEB_TLS_CERT=/secure/path/server.crt
+export WEB_TLS_KEY=/secure/path/server.key
+
+set_private_env() {
+  printf '%s: ' "$1"
+  IFS= read -r -s "$1"
+  printf '\n'
+  export "$1"
+}
+
+set_private_env GIGACHAT_CREDENTIALS
+set_private_env GIGACHAT_EMBEDDING_CREDENTIALS
+set_private_env POSTGRES_PASSWORD
+set_private_env AUTH_LOGIN_KEY_HASH_SECRET
+
+test -f "$WEB_TLS_CERT"
+test -f "$WEB_TLS_KEY"
+test -f "$RAG_REGISTRY_SOURCE"
+test -f "$RAG_CLINICAL_CA_SOURCE"
+mkdir -p "$RAG_CLINICAL_HOST_DIR"
+
+dc_customer() {
+  docker compose --env-file /dev/null -p "$VrachProject" \
+    -f docker-compose.yml \
+    -f docker-compose.clinical.yml \
+    -f docker-compose.defense.yml \
+    -f docker-compose.external.yml "$@"
+}
+
+dc_customer config --quiet
+dc_customer build api web clinical-sync
+dc_customer up -d --wait --wait-timeout 180 db
+dc_customer run --rm --no-deps api alembic upgrade head
+dc_customer exec -it api python -m app.scripts.create_admin admin
+dc_customer exec -it api python -m app.scripts.user_admin create secretary --role secretary
+dc_customer run --rm --no-deps clinical-sync python -m llm_rag.clinical_rag.sync
+test -s "$RAG_CLINICAL_HOST_DIR/current.json"
+dc_customer up -d --wait --wait-timeout 180 api web clinical-sync
+dc_customer exec -T api sh -lc \
+  'test "$AI_MODE" = network && test "$AI_USE_BACKEND_REFERENCE" = false'
+```
+
+Временный пароль секретаря показывается CLI один раз. Выполните первый вход под
+секретарём, завершите обязательную смену временного пароля и загрузите учебный
+XLSX. Администратор используется для управления аккаунтами и не загружает заявки.
+
+Если первичная синхронизация получает HTTP 503 или другую ошибку публичного API
+Минздрава, `current.json` не появится. Не запускайте обработку заявок до создания
+проверенного snapshot. Запустите фоновый watcher отдельно:
+
+```bash
+dc_customer up -d clinical-sync
+dc_customer logs -f clinical-sync
+```
+
+Watcher повторяет попытку примерно каждые пять минут. После появления
+`$RAG_CLINICAL_HOST_DIR/current.json` выполните запуск API и web, затем повторите
+проверку `AI_MODE` и `AI_USE_BACKEND_REFERENCE`. Не меняйте даты в metadata и не
+используйте просроченный snapshot для выдачи AI-результата.
+
 ## Остановка и обновление
 
 ```text
