@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import zipfile
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -165,7 +166,7 @@ def export_pilot_data(
     from_time: datetime | None = Query(None, alias="from"),  # noqa: B008
     to_time: datetime | None = Query(None, alias="to"),  # noqa: B008
     kind: str = Query("events", pattern="^(attempts|events|evaluations|traces)$"),
-    format: str = Query("csv", pattern="^(csv|jsonl)$"),
+    format: str = Query("csv", pattern="^(csv|jsonl|zip)$"),
     limit: int = Query(10000, ge=1, le=100000),
 ) -> StreamingResponse:
     if user.role.value != "admin":
@@ -175,12 +176,58 @@ def export_pilot_data(
         raise HTTPException(status_code=422, detail="Нужно указать корректный период.")
     if to_time > now or to_time - from_time > timedelta(days=31):
         raise HTTPException(status_code=422, detail="Период экспорта слишком большой.")
+
+    def row_data(row: object) -> dict[str, object]:
+        values: dict[str, object] = {}
+        for column in row.__table__.columns:
+            value = getattr(row, column.name)
+            values[column.name] = value.isoformat() if isinstance(value, datetime) else value
+        return values
+
     models = {
         "attempts": PilotAttempt,
         "events": PilotEvent,
         "evaluations": PilotEvaluation,
         "traces": PilotPipelineTrace,
     }
+    if format == "zip":
+        archive = io.BytesIO()
+        total = 0
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            for name, table in (
+                ("attempts", PilotAttempt),
+                ("events", PilotEvent),
+                ("pairs", PilotEvaluation),
+                ("evaluations", PilotEvaluation),
+            ):
+                timestamp_column = table.started_at if name == "attempts" else table.created_at
+                table_rows = session.scalars(
+                    select(table)
+                    .where(timestamp_column >= from_time, timestamp_column <= to_time)
+                    .order_by(timestamp_column, table.id)
+                    .limit(limit + 1)
+                ).all()
+                total += len(table_rows)
+                if total > limit:
+                    raise HTTPException(
+                        status_code=413, detail="Размер выгрузки превышает допустимый лимит."
+                    )
+                values = [row_data(row) for row in table_rows]
+                fields = (
+                    list(values[0])
+                    if values
+                    else [column.name for column in table.__table__.columns]
+                )
+                text = io.StringIO(newline="")
+                writer = csv.DictWriter(text, fieldnames=fields, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(values)
+                output.writestr(f"{name}.csv", text.getvalue())
+        return StreamingResponse(
+            iter([archive.getvalue()]),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="pilot-export.zip"'},
+        )
     model = models[kind]
     timestamp = model.started_at if kind == "attempts" else model.created_at
     rows = session.scalars(
@@ -191,13 +238,6 @@ def export_pilot_data(
     ).all()
     if len(rows) > limit:
         raise HTTPException(status_code=413, detail="Размер выгрузки превышает допустимый лимит.")
-
-    def row_data(row: object) -> dict[str, object]:
-        values: dict[str, object] = {}
-        for column in row.__table__.columns:
-            value = getattr(row, column.name)
-            values[column.name] = value.isoformat() if isinstance(value, datetime) else value
-        return values
 
     values = [row_data(row) for row in rows]
     if format == "jsonl":
