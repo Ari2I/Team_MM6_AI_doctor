@@ -23,7 +23,7 @@ Render обычно передаёт web-сервису `PORT`. В образе 
 - `DATABASE_URL` или `POSTGRES_URL` — Internal Database URL из PostgreSQL Render.
 - `AUTH_MODE` — `accounts`.
 - `AUTH_LOGIN_KEY_HASH_SECRET` — случайная секретная строка не короче 32 байт.
-- `AUTH_TRUSTED_ORIGINS` — публичный HTTPS origin сервиса Render, например `https://<service>.onrender.com`.
+- `AUTH_TRUSTED_ORIGINS` — JSON-массив с публичным HTTPS origin сервиса Render, например `["https://<service>.onrender.com"]`.
 - `AUTH_COOKIE_SECURE` — `true`.
 - `AUTH_DEV_ALLOW_INSECURE_COOKIE` — `false`.
 - `AUTH_SECURITY_HEADERS_PROFILE` — `production`.
@@ -56,7 +56,7 @@ Internal Database URL работает только для сервисов в �
 3. Войдите пользователем, созданным после миграций, и откройте SPA.
 4. Загрузите синтетическую книгу из `data/demo/`, например `correct.xlsx` или `two_diagnoses.xlsx`.
 5. Откройте карточку результата и скачайте отчёт Excel.
-6. Убедитесь, что в результате присутствует дисклеймер о рекомендательном характере, а демонстрационный справочник помечен как синтетический.
+6. Убедитесь, что в результате присутствует дисклеймер о рекомендательном характере, а в AI-отчёте видны источники ГРЛС/Минздрава, цитаты, версия редакции и сведения об embeddings.
 
 Бесплатный web-сервис засыпает после периода отсутствия трафика и при первом запросе просыпается примерно за минуту. Файловая система контейнера временная, поэтому важные данные хранятся только в PostgreSQL. Бесплатная база создана 21.12.2026, живёт 30 дней и не имеет резервных копий. Напомните себе пересоздать её до истечения срока. При переносе создайте новую БД, задайте новый Internal Database URL, выполните `alembic upgrade head`, затем включите `BOOTSTRAP_DEMO_REFERENCE=true` на один запуск или импортируйте справочник существующей командой `python -m app.scripts.import_reference data/reference/demo.json --activate`. Данные заявок переносите только отдельной согласованной процедурой с синтетическими данными.
 
