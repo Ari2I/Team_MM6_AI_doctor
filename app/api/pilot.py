@@ -39,6 +39,7 @@ from app.schemas.pilot_api import (
     PilotEvaluationCreate,
     PilotEventBatch,
 )
+from app.services.capabilities import has_capability
 from app.services.pilot_data import participant_alias
 
 router = APIRouter(prefix="/pilot", tags=["pilot"])
@@ -78,11 +79,38 @@ def require_pilot_user(user: Annotated[User | None, Depends(application_user)]) 
     return user
 
 
+def require_pilot_write(
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+) -> User:
+    if not has_capability(session, user.id, "test_data:write"):
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    return user
+
+
+def require_pilot_export(
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+) -> User:
+    if not has_capability(session, user.id, "test_data:export"):
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    return user
+
+
+def require_pilot_read(
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+) -> User:
+    if not has_capability(session, user.id, "test_data:read"):
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    return user
+
+
 @router.post(
     "/attempts",
     response_model=PilotAttemptView,
     status_code=201,
-    dependencies=[Depends(require_metadata_mode)],
+    dependencies=[Depends(require_metadata_mode), Depends(require_pilot_write)],
 )
 def create_attempt(
     body: PilotAttemptCreate,
@@ -116,7 +144,7 @@ def create_attempt(
 @router.post(
     "/events",
     status_code=202,
-    dependencies=[Depends(require_metadata_mode)],
+    dependencies=[Depends(require_metadata_mode), Depends(require_pilot_write)],
 )
 def record_events(
     body: PilotEventBatch,
@@ -158,7 +186,7 @@ def record_events(
     "/export",
     response_class=StreamingResponse,
     response_model=None,
-    dependencies=[Depends(require_metadata_mode)],
+    dependencies=[Depends(require_metadata_mode), Depends(require_pilot_export)],
 )
 def export_pilot_data(
     session: Annotated[Session, Depends(get_session)],
@@ -169,8 +197,6 @@ def export_pilot_data(
     format: str = Query("csv", pattern="^(csv|jsonl|zip)$"),
     limit: int = Query(10000, ge=1, le=100000),
 ) -> StreamingResponse:
-    if user.role.value != "admin":
-        raise HTTPException(status_code=403, detail="Недостаточно прав.")
     now = datetime.now(UTC)
     if from_time is None or to_time is None or to_time < from_time:
         raise HTTPException(status_code=422, detail="Нужно указать корректный период.")
@@ -262,13 +288,46 @@ def export_pilot_data(
     )
 
 
+@router.get(
+    "/traces/{trace_id}",
+    response_model=dict[str, object],
+    dependencies=[Depends(require_metadata_mode), Depends(require_pilot_read)],
+)
+def get_pilot_trace(
+    trace_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+) -> dict[str, object]:
+    row = session.scalar(
+        select(PilotPipelineTrace)
+        .join(PilotAttempt, PilotPipelineTrace.attempt_id == PilotAttempt.id)
+        .where(PilotPipelineTrace.trace_id == trace_id, PilotAttempt.actor_user_id == user.id)
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Трасса не найдена.")
+    return {
+        "trace_id": row.trace_id,
+        "attempt_id": row.attempt_id,
+        "application_id": row.application_id,
+        "stage": row.stage,
+        "status": row.status,
+        "duration_ms": row.duration_ms,
+        "catalog_version": row.catalog_version,
+        "backend_revision": row.backend_revision,
+        "ai_revision": row.ai_revision,
+        "reference_version": row.reference_version,
+        "error_code": row.error_code,
+        "created_at": row.created_at,
+    }
+
+
 evaluation_router = APIRouter(prefix="/applications", tags=["pilot"])
 
 
 @evaluation_router.post(
     "/{application_id}/pilot-evaluations",
     status_code=201,
-    dependencies=[Depends(require_metadata_mode)],
+    dependencies=[Depends(require_metadata_mode), Depends(require_pilot_write)],
 )
 def create_evaluation(
     application_id: UUID,

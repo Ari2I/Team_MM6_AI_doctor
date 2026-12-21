@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import AuthSettings, get_auth_settings
-from app.models import User, UserRole, UserSession
+from app.models import User, UserCapability, UserRole, UserSession
 from app.schemas.admin_api import (
     AdminResetPassword,
     AdminUserCreate,
@@ -27,6 +27,8 @@ from app.schemas.admin_api import (
     AdminUserView,
     AuditEventPage,
     AuditEventView,
+    CapabilityChange,
+    CapabilityView,
 )
 from app.services.admin_accounts import AdminAccountError, AdminAccountService
 from app.services.audit import write_audit_event, write_auth_event
@@ -44,6 +46,7 @@ from app.services.auth import (
     public_user,
     safe_user_agent,
 )
+from app.services.capabilities import grant_capability, revoke_capability
 from app.services.passwords import PasswordListUnavailable, PasswordService
 
 
@@ -750,6 +753,77 @@ def revoke_user_sessions(
     except AdminAccountError as error:
         session.rollback()
         return _admin_error(error)
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.get("/users/{user_id}/capabilities", response_model=list[CapabilityView])
+def list_capabilities(
+    user_id: UUID,
+    session: DB,
+    context: AdminContext,
+) -> list[CapabilityView] | JSONResponse:
+    if session.get(User, user_id) is None:
+        return _admin_error(AdminAccountError("not_found", "Пользователь не найден.", 404))
+    rows = session.scalars(
+        select(UserCapability)
+        .where(UserCapability.user_id == user_id)
+        .order_by(UserCapability.capability)
+    ).all()
+    return [CapabilityView.model_validate(row, from_attributes=True) for row in rows]
+
+
+@router.post("/users/{user_id}/capabilities", response_model=CapabilityView, status_code=201)
+def add_capability(
+    user_id: UUID,
+    payload: CapabilityChange,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> CapabilityView | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_session_csrf(request, service, item, csrf_token)
+        if session.get(User, user_id) is None:
+            return _admin_error(AdminAccountError("not_found", "Пользователь не найден.", 404))
+        grant_capability(session, user_id, payload.capability, actor.id)
+        session.commit()
+        row = session.scalar(
+            select(UserCapability).where(
+                UserCapability.user_id == user_id,
+                UserCapability.capability == payload.capability,
+            )
+        )
+        assert row is not None
+        return CapabilityView.model_validate(row, from_attributes=True)
+    except ValueError:
+        session.rollback()
+        return _admin_error(AdminAccountError("invalid_request", "Недопустимое право.", 422))
+    except SQLAlchemyError:
+        session.rollback()
+        return _audit_unavailable_error()
+
+
+@router.delete("/users/{user_id}/capabilities/{capability}", status_code=204, response_model=None)
+def remove_capability(
+    user_id: UUID,
+    capability: str,
+    session: DB,
+    request: Request,
+    context: AdminContext,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> Response | JSONResponse:
+    service, actor, item = context
+    try:
+        _check_session_csrf(request, service, item, csrf_token)
+        revoke_capability(session, user_id, capability)
+        session.commit()
+        return Response(status_code=204)
+    except ValueError:
+        session.rollback()
+        return _admin_error(AdminAccountError("invalid_request", "Недопустимое право.", 422))
     except SQLAlchemyError:
         session.rollback()
         return _audit_unavailable_error()

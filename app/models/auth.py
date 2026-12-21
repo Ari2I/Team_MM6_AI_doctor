@@ -136,6 +136,29 @@ class AuthThrottle(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+CAPABILITIES = (
+    "test_data:write",
+    "test_data:read",
+    "test_data:export",
+    "test_data:purge",
+)
+
+
+class UserCapability(Base):
+    __tablename__ = "user_capabilities"
+    __table_args__ = (
+        CheckConstraint(f"capability IN {CAPABILITIES}", name="ck_user_capability_name"),
+        UniqueConstraint("user_id", "capability", name="uq_user_capability"),
+        Index("ix_user_capabilities_user", "user_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("gen_random_uuid()"))
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    capability: Mapped[str] = mapped_column(Text)
+    granted_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 # Frozen separately in the migration; runtime details schemas live in services/audit.py.
 AUDIT_ACTIONS = (
     "login.success",

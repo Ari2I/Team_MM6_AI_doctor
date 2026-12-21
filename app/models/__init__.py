@@ -9,7 +9,15 @@ from app.models.application import (
     ItemCheck,
     ValidationIssue,
 )
-from app.models.auth import AuditEvent, AuthPreSession, AuthThrottle, User, UserRole, UserSession
+from app.models.auth import (
+    AuditEvent,
+    AuthPreSession,
+    AuthThrottle,
+    User,
+    UserCapability,
+    UserRole,
+    UserSession,
+)
 from app.models.enums import ApplicationStatus, DrugCategory, ReviewReason, TrafficLight
 from app.models.reference import ReferenceDiagnosis, ReferenceDrug, ReferenceRule, ReferenceVersion
 from app.models.test_data import PilotAttempt, PilotEvaluation, PilotEvent, PilotPipelineTrace
@@ -20,6 +28,7 @@ __all__ = [
     "AuthThrottle",
     "User",
     "UserRole",
+    "UserCapability",
     "UserSession",
     "Application",
     "ApplicationAIResult",
