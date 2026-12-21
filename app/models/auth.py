@@ -186,6 +186,9 @@ AUDIT_ACTIONS = (
     "session.expired",
     "audit.viewed",
     "audit.exported",
+    "test_data.exported",
+    "test_data.purged",
+    "test_data.mode_changed",
 )
 
 

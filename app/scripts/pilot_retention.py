@@ -6,6 +6,7 @@ import argparse
 from datetime import UTC, datetime
 
 from app.config import get_test_data_settings
+from app.services.audit import write_pilot_admin_event
 from app.services.pilot_retention import purge_expired, retention_cutoff, retention_dry_run
 
 
@@ -26,10 +27,11 @@ def main() -> int:
 
     with SessionLocal() as session:
         result = (
-            purge_expired(session, before)
-            if args.execute
-            else retention_dry_run(session, before)
+            purge_expired(session, before) if args.execute else retention_dry_run(session, before)
         )
+        if args.execute:
+            write_pilot_admin_event(session, "test_data.purged", actor_user_id=None)
+            session.commit()
     mode = "deleted" if args.execute else "dry_run"
     print(f"mode={mode} before={before.isoformat()} counts={result}")
     return 0

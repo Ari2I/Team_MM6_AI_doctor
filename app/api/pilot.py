@@ -39,6 +39,7 @@ from app.schemas.pilot_api import (
     PilotEvaluationCreate,
     PilotEventBatch,
 )
+from app.services.audit import write_pilot_admin_event
 from app.services.capabilities import has_capability
 from app.services.pilot_data import participant_alias
 from app.services.pilot_export import build_pilot_metrics
@@ -296,6 +297,8 @@ def export_pilot_data(
                 "field_dictionary.json",
                 json.dumps(dictionary, ensure_ascii=False, indent=2),
             )
+        write_pilot_admin_event(session, "test_data.exported", actor_user_id=user.id)
+        session.commit()
         return StreamingResponse(
             iter([archive.getvalue()]),
             media_type="application/zip",
@@ -328,6 +331,8 @@ def export_pilot_data(
         body = output.getvalue()
         media_type = "text/csv; charset=utf-8"
         filename = f"pilot-{kind}.csv"
+    write_pilot_admin_event(session, "test_data.exported", actor_user_id=user.id)
+    session.commit()
     return StreamingResponse(
         iter([body]),
         media_type=media_type,

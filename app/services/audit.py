@@ -77,6 +77,32 @@ class AuditUnavailable(RuntimeError):
     """Аудит нельзя записать, поэтому защищённая операция не выполняется."""
 
 
+class PilotAuditDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["pilot-audit.1"] = "pilot-audit.1"
+
+
+def write_pilot_admin_event(
+    session: Session,
+    action: Literal["test_data.exported", "test_data.purged", "test_data.mode_changed"],
+    *,
+    actor_user_id: UUID | None,
+) -> None:
+    session.execute(
+        insert(AuditEvent.__table__)
+        .inline()
+        .values(
+            actor_user_id=actor_user_id,
+            action=action,
+            object_type="audit",
+            object_id=None,
+            outcome="success",
+            details=PilotAuditDetails().model_dump(),
+        )
+    )
+
+
 def write_application_event(
     session: Session,
     action: ApplicationAction,
