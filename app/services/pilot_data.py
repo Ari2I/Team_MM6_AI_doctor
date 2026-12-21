@@ -61,6 +61,8 @@ PIPELINE_STAGES = frozenset(
         "check_evidence",
     }
 )
+MAX_TRACE_FIELD_NAMES = 32
+MAX_TRACE_FIELD_NAME_LENGTH = 64
 FORBIDDEN_METADATA_KEYS = frozenset(
     {
         "filename",
@@ -173,10 +175,22 @@ def record_pipeline_trace(
     application_id: UUID | None = None,
     analysis_run_id: UUID | None = None,
     error_code: str | None = None,
+    source: str | None = None,
+    token_count: int | None = None,
     sent_field_names: list[str] | None = None,
 ) -> None:
     if stage not in PIPELINE_STAGES or status not in {"started", "completed", "fallback", "error"}:
         raise ValueError("Недопустимый этап или исход трассы пилота.")
+    fields = sent_field_names or []
+    if len(fields) > MAX_TRACE_FIELD_NAMES or any(
+        not isinstance(field, str) or not 1 <= len(field) <= MAX_TRACE_FIELD_NAME_LENGTH
+        for field in fields
+    ):
+        raise ValueError("Список внешних полей трассы превышает допустимый лимит.")
+    if source is not None and len(source) > 128:
+        raise ValueError("Источник трассы превышает допустимый лимит.")
+    if token_count is not None and not 0 <= token_count <= 10_000_000:
+        raise ValueError("Число токенов трассы превышает допустимый лимит.")
     session.add(
         PilotPipelineTrace(
             attempt_id=attempt_id,
@@ -186,6 +200,8 @@ def record_pipeline_trace(
             stage=stage,
             status=status,
             error_code=error_code,
-            sent_field_names=sent_field_names or [],
+            source=source,
+            token_count=token_count,
+            sent_field_names=fields,
         )
     )

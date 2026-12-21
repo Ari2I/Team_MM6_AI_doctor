@@ -5,10 +5,12 @@ from pydantic import SecretStr, ValidationError
 
 from app.config import PilotDataSettings
 from app.services.pilot_data import (
+    MAX_TRACE_FIELD_NAMES,
     PIPELINE_STAGES,
     UX_EVENT_PAYLOAD_KEYS,
     PilotEventInput,
     participant_alias,
+    record_pipeline_trace,
     stable_pair_code,
     validate_collection_mode,
 )
@@ -91,6 +93,53 @@ def test_event_catalog_has_payload_schema_for_each_event() -> None:
 
 def test_pipeline_catalog_contains_observed_external_stages() -> None:
     assert {"search_kr", "embeddings", "model_call", "check_evidence"}.issubset(PIPELINE_STAGES)
+
+
+def test_pipeline_trace_preserves_safe_observability_fields() -> None:
+    class CaptureSession:
+        value = None
+
+        def add(self, value: object) -> None:
+            self.value = value
+
+    session = CaptureSession()
+    record_pipeline_trace(
+        session,
+        attempt_id=uuid4(),
+        stage="model_call",
+        status="completed",
+        source="GigaChat",
+        token_count=42,
+        sent_field_names=["schema_version", "items[].inn"],
+    )
+    assert session.value is not None
+    assert session.value.source == "GigaChat"
+    assert session.value.token_count == 42
+    assert session.value.sent_field_names == ["schema_version", "items[].inn"]
+
+
+def test_pipeline_trace_rejects_oversized_field_catalog() -> None:
+    class CaptureSession:
+        def add(self, value: object) -> None:
+            raise AssertionError("Трасса не должна быть добавлена")
+
+    with pytest.raises(ValueError):
+        record_pipeline_trace(
+            CaptureSession(),
+            attempt_id=uuid4(),
+            stage="model_call",
+            status="completed",
+            sent_field_names=["field"] * (MAX_TRACE_FIELD_NAMES + 1),
+        )
+
+    with pytest.raises(ValueError):
+        record_pipeline_trace(
+            CaptureSession(),
+            attempt_id=uuid4(),
+            stage="model_call",
+            status="completed",
+            sent_field_names=["x" * 65],
+        )
 
 
 def test_pair_code_is_stable_for_repeated_example_uploads() -> None:

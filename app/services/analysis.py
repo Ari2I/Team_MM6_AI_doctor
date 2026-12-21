@@ -208,7 +208,7 @@ def analyze_application(
                         stage="search_kr",
                         status="completed",
                         source=retrieval_method or "unknown",
-                            sent_field_names=request_field_names,
+                        sent_field_names=request_field_names,
                     )
                     if retrieval_method == "vector":
                         record_pipeline_trace(
