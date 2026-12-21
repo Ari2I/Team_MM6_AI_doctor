@@ -65,6 +65,26 @@ function Workspace() {
     void sendPilotEvents([event], new AbortController().signal).catch(() => undefined)
   }
 
+  async function confirmPilotParticipation() {
+    try {
+      const attempt = await createPilotAttempt(
+        {
+          pilot_id: import.meta.env.VITE_PILOT_ID ?? 'pilot',
+          example_code: import.meta.env.VITE_PILOT_EXAMPLE_CODE ?? 'unspecified',
+          example_version: import.meta.env.VITE_PILOT_EXAMPLE_VERSION ?? 'unspecified',
+        },
+        new AbortController().signal,
+      )
+      setPilotAttemptId(attempt.id)
+      pilotSequence.current = 0
+      setPilotParticipation(true)
+      pilotEvent('app.participation_confirmed', {}, attempt.id)
+    } catch {
+      setMessage('Не удалось включить сбор данных пилота. Можно продолжить без него.')
+      setPilotParticipation(false)
+    }
+  }
+
   async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>) {
     current.current?.abort()
     const controller = new AbortController()
@@ -74,16 +94,21 @@ function Workspace() {
     setBusy(true)
     setIssues([])
     setMessage('')
+    const requestStarted = performance.now()
     try {
       const data = await operation(signal)
       if (signal.aborted) return
       if (data) {
+        pilotEvent('app.upload_succeeded', { duration_ms: Math.round(performance.now() - requestStarted) })
         if (import.meta.env.VITE_AUTH_MODE === 'accounts') setFile(null)
         setResult(data)
         history.replaceState(null, '', '?application=' + encodeURIComponent(data.application.id))
       }
     } catch (error) {
       if (signal.aborted) return
+      pilotEvent('app.upload_failed', {
+        error_code: error instanceof RequestError ? error.issues[0]?.code ?? 'request_failed' : 'request_failed',
+      })
       setMessage(error instanceof Error ? error.message : 'Не удалось выполнить запрос.')
       if (error instanceof RequestError) setIssues(error.issues)
     } finally {
@@ -137,8 +162,11 @@ function Workspace() {
       {pilotEnabled && pilotParticipation === null && <div className="notice warn" role="status">
         <strong>Тестовый режим</strong>
         <p>Сохраняются метаданные действий и оценки для синтетических заявок. Доступ имеют участники пилота и назначенные аналитики.</p>
-        <button className="button primary" onClick={() => setPilotParticipation(true)}>Участвовать</button>
-        <button className="button secondary" onClick={() => setPilotParticipation(false)}>Продолжить без сбора</button>
+        <button className="button primary" onClick={() => { void confirmPilotParticipation() }}>Участвовать</button>
+        <button className="button secondary" onClick={() => {
+          setPilotParticipation(false)
+          pilotEvent('app.participation_declined')
+        }}>Продолжить без сбора</button>
       </div>}
       {!result && !busy && <section className="intro">
         <div className="eyebrow">Материальная помощь</div>
