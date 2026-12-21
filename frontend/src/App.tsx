@@ -8,7 +8,6 @@ import { UploadForm } from './components/UploadForm'
 import type { Identity, User } from './auth-contract'
 import { logout, me } from './auth-api'
 import { cancelWork, connectSession, errorText, resetSession, sessionSignal } from './auth-session'
-import { createPilotAttempt, pilotConfig, sendPilotEvents } from './pilot-api'
 import { LoginForm } from './components/LoginForm'
 import { MyApplications } from './components/MyApplications'
 import { AdminAudit } from './components/AdminAudit'
@@ -39,31 +38,6 @@ function Workspace() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const current = useRef<AbortController | null>(null)
-  const [pilotEnabled, setPilotEnabled] = useState(false)
-  const [pilotParticipation, setPilotParticipation] = useState<boolean | null>(null)
-  const [pilotAttemptId, setPilotAttemptId] = useState<string | null>(null)
-  const pilotSequence = useRef(0)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    pilotConfig(controller.signal).then(config => {
-      setPilotEnabled(config.enabled)
-      if (!config.enabled) setPilotParticipation(null)
-    }).catch(() => undefined)
-    return () => controller.abort()
-  }, [])
-
-  function pilotEvent(
-    eventName: string, payload: Record<string, unknown> = {}, attemptOverride?: string,
-  ) {
-    const attemptId = attemptOverride ?? pilotAttemptId
-    if (!pilotEnabled || pilotParticipation !== true || !attemptId) return
-    const event = {
-      event_id: crypto.randomUUID(), attempt_id: attemptId, catalog_version: 'ux.1' as const,
-      event_name: eventName, source: 'frontend' as const, sequence_no: ++pilotSequence.current, payload,
-    }
-    void sendPilotEvents([event], new AbortController().signal).catch(() => undefined)
-  }
 
   async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>) {
     current.current?.abort()
@@ -105,28 +79,13 @@ function Workspace() {
     setMessage('')
     setBusy(false)
     history.replaceState(null, '', location.pathname)
-    if (value) pilotEvent('app.file_selected')
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!file) return
     setResult(null)
-    void request(async signal => {
-      let attemptId = pilotAttemptId
-      if (pilotEnabled && pilotParticipation === true && !attemptId) {
-        const attempt = await createPilotAttempt(
-          { pilot_id: import.meta.env.VITE_PILOT_ID ?? 'pilot',
-            example_code: import.meta.env.VITE_PILOT_EXAMPLE_CODE ?? 'unspecified',
-            example_version: import.meta.env.VITE_PILOT_EXAMPLE_VERSION ?? 'unspecified' }, signal,
-        )
-        attemptId = attempt.id
-        setPilotAttemptId(attempt.id)
-        pilotSequence.current = 0
-      }
-      pilotEvent('app.upload_started', {}, attemptId ?? undefined)
-      return uploadApplication(file, signal, attemptId ?? undefined)
-    })
+    void request(signal => uploadApplication(file, signal))
   }
 
   // ---- Дальше только то, что видит пользователь. ----
@@ -134,12 +93,6 @@ function Workspace() {
 
   return <>
     <main>
-      {pilotEnabled && pilotParticipation === null && <div className="notice warn" role="status">
-        <strong>Тестовый режим</strong>
-        <p>Сохраняются метаданные действий и оценки для синтетических заявок. Доступ имеют участники пилота и назначенные аналитики.</p>
-        <button className="button primary" onClick={() => setPilotParticipation(true)}>Участвовать</button>
-        <button className="button secondary" onClick={() => setPilotParticipation(false)}>Продолжить без сбора</button>
-      </div>}
       {!result && !busy && <section className="intro">
         <div className="eyebrow">Материальная помощь</div>
         <h1>Проверка расходов по диагнозам</h1>

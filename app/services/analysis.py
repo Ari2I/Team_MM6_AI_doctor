@@ -27,7 +27,6 @@ from app.services.application_ai import (
 )
 from app.services.integration_mapping import diagnoses_for_item
 from app.services.matching import match_diagnosis, match_drug
-from app.services.pilot_data import record_pipeline_trace
 from app.services.rules import check_pair, detect_conflicts
 from app.services.summary import (
     best_category,
@@ -67,11 +66,7 @@ def _load_snapshot(session: Session) -> ReferenceSnapshot:
 
 
 def _set_error(
-    session: Session,
-    application: Application,
-    *,
-    clear_checks: bool = False,
-    pilot_attempt_id: UUID | None = None,
+    session: Session, application: Application, *, clear_checks: bool = False
 ) -> Application:
     application.analysis_run_id = uuid4()
     archive_ai_result(session, session.get(ApplicationAIResult, application.id))
@@ -93,23 +88,10 @@ def _set_error(
     application.requires_review = True
     application.warning_message = "Анализ не завершён: требуется проверка человеком."
     session.commit()
-    if pilot_attempt_id is not None:
-        record_pipeline_trace(
-            session,
-            attempt_id=pilot_attempt_id,
-            application_id=application.id,
-            analysis_run_id=application.analysis_run_id,
-            stage="error",
-            status="error",
-            error_code="analysis_failed",
-        )
-        session.commit()
     return application
 
 
-def analyze_application(
-    session: Session, application_id: UUID | str, pilot_attempt_id: UUID | None = None
-) -> Application:
+def analyze_application(session: Session, application_id: UUID | str) -> Application:
     """Полностью пересчитать заявку; повторный запуск заменяет старые pair-checks."""
     application = session.get(Application, application_id)
     if application is None:
@@ -135,15 +117,6 @@ def analyze_application(
         previous_run_id = application.analysis_run_id
         lock_acquired = True
         application.analysis_run_id = uuid4()
-        if pilot_attempt_id is not None:
-            record_pipeline_trace(
-                session,
-                attempt_id=pilot_attempt_id,
-                application_id=application.id,
-                analysis_run_id=application.analysis_run_id,
-                stage="classify",
-                status="started",
-            )
         snapshot = _load_snapshot(session) if settings.use_backend_reference else None
         items = list(application.items)
         archive_ai_result(session, session.get(ApplicationAIResult, application.id))
@@ -270,15 +243,6 @@ def analyze_application(
                 [human_report["summary"], human_report["recommendation_note"], application.summary]
             )
         application.status = ApplicationStatus.ANALYZED
-        if pilot_attempt_id is not None:
-            record_pipeline_trace(
-                session,
-                attempt_id=pilot_attempt_id,
-                application_id=application.id,
-                analysis_run_id=application.analysis_run_id,
-                stage="complete",
-                status="completed",
-            )
         session.commit()
         return application
     except Exception:
@@ -303,5 +267,4 @@ def analyze_application(
             session,
             application,
             clear_checks=settings is not None and not settings.use_backend_reference,
-            pilot_attempt_id=pilot_attempt_id,
         )

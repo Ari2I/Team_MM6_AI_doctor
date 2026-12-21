@@ -47,10 +47,9 @@ export async function loadAIReport(id: string, signal: AbortSignal) {
   const json: unknown = await response.json().catch(() => { throw new RequestError(AI_REPORT_ERROR) })
   return parseAIReport(json, id)
 }
-export async function uploadApplication(file: File, signal: AbortSignal, attemptId?: string) {
+export async function uploadApplication(file: File, signal: AbortSignal) {
   const body = new FormData()
   body.set('file', file)
-  if (attemptId) body.set('attempt_id', attemptId)
   const clear = () => body.delete('file')
   signal.addEventListener('abort', clear, { once: true })
   try {
