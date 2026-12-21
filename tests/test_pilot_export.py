@@ -1,4 +1,40 @@
-from app.services.pilot_export import build_pilot_metrics
+from app.services.pilot_export import build_pair_export_rows, build_pilot_metrics
+
+
+def test_pair_export_collapses_phases_without_duplicating_evaluations() -> None:
+    rows = build_pair_export_rows(
+        [
+            {
+                "attempt_id": "a1",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "independent",
+                "category": "А",
+            },
+            {
+                "attempt_id": "a1",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "shown",
+                "shown_category": "А",
+            },
+            {
+                "attempt_id": "a1",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "after_view",
+                "category": "А",
+            },
+        ]
+    )
+    assert len(rows) == 1
+    assert rows[0]["independent_category"] == "А"
+    assert rows[0]["shown_category"] == "А"
+    assert rows[0]["after_view_category"] == "А"
+    assert rows[0]["evaluation_count"] == 3
 
 
 def test_pilot_metrics_cover_comparison_retries_and_completion() -> None:

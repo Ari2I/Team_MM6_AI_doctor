@@ -48,7 +48,11 @@ from app.services.audit import write_pilot_admin_event
 from app.services.capabilities import has_capability
 from app.services.pilot_data import participant_alias, stable_pair_code
 from app.services.pilot_event_queue import EventBatch, get_pilot_event_queue
-from app.services.pilot_export import build_pilot_metrics
+from app.services.pilot_export import (
+    PAIR_EXPORT_FIELDS,
+    build_pair_export_rows,
+    build_pilot_metrics,
+)
 from app.services.pilot_retention import purge_expired, retention_cutoff, retention_dry_run
 
 router = APIRouter(prefix="/pilot", tags=["pilot"])
@@ -265,11 +269,41 @@ def export_pilot_data(
             "tables": {},
         }
         export_rows: dict[str, list[dict[str, object]]] = {}
+
+        def write_table(
+            name: str,
+            values: list[dict[str, object]],
+            source: str,
+            types: dict[str, str] | None = None,
+        ) -> None:
+            fields = (
+                list(values[0]) if values else list(PAIR_EXPORT_FIELDS) if name == "pairs" else []
+            )
+            if not fields:
+                fields = [column.name for column in models[name].__table__.columns]
+            text = io.StringIO(newline="")
+            writer = csv.DictWriter(text, fieldnames=fields, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(values)
+            output.writestr(f"{name}.csv", text.getvalue())
+            dictionary["tables"][name] = {
+                "source": source,
+                "fields": [
+                    {
+                        "name": field,
+                        "type": (types or {}).get(
+                            field, "projection" if name == "pairs" else "JSON"
+                        ),
+                        "contains_content": False,
+                    }
+                    for field in fields
+                ],
+            }
+
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
             for name, table in (
                 ("attempts", PilotAttempt),
                 ("events", PilotEvent),
-                ("pairs", PilotEvaluation),
                 ("evaluations", PilotEvaluation),
             ):
                 timestamp_column = table.started_at if name == "attempts" else table.created_at
@@ -285,27 +319,19 @@ def export_pilot_data(
                 values = [row_data(row) for row in table_rows]
                 export_rows[name] = values
                 summary["tables"][name] = {"rows": len(values)}
-                fields = (
-                    list(values[0])
-                    if values
-                    else [column.name for column in table.__table__.columns]
+                write_table(
+                    name,
+                    values,
+                    table.__tablename__,
+                    {column.name: str(column.type) for column in table.__table__.columns},
                 )
-                text = io.StringIO(newline="")
-                writer = csv.DictWriter(text, fieldnames=fields, extrasaction="ignore")
-                writer.writeheader()
-                writer.writerows(values)
-                output.writestr(f"{name}.csv", text.getvalue())
-                dictionary["tables"][name] = {
-                    "source": table.__tablename__,
-                    "fields": [
-                        {
-                            "name": column.name,
-                            "type": str(column.type),
-                            "contains_content": False,
-                        }
-                        for column in table.__table__.columns
-                    ],
-                }
+            pair_values = build_pair_export_rows(export_rows["evaluations"])
+            total += len(pair_values)
+            if total > limit:
+                raise pilot_error("export_too_large", 413)
+            export_rows["pairs"] = pair_values
+            summary["tables"]["pairs"] = {"rows": len(pair_values)}
+            write_table("pairs", pair_values, "pilot_evaluations.phase_projection")
             output.writestr(
                 "summary.json",
                 json.dumps(

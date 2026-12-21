@@ -10,6 +10,69 @@ def _non_empty(value: object) -> bool:
     return isinstance(value, str) and bool(value)
 
 
+PAIR_EXPORT_FIELDS = (
+    "attempt_id",
+    "example_code",
+    "example_version",
+    "pair_code",
+    "item_id",
+    "diagnosis_id",
+    "item_check_id",
+    "result_fingerprint",
+    "independent_category",
+    "shown_category",
+    "after_view_category",
+    "ai_rule_category",
+    "ai_proposed_category",
+    "classification_basis",
+    "conflict",
+    "evidence_status",
+    "review_required",
+    "empty_category_reason",
+    "generation_mode",
+    "backend_revision",
+    "ai_revision",
+    "reference_version",
+    "evaluation_count",
+)
+
+
+def build_pair_export_rows(evaluations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Свернуть фазы одной пары в одну строку для связанного экспорта."""
+
+    grouped: dict[tuple[object, ...], dict[str, dict[str, Any]]] = {}
+    for row in evaluations:
+        key = (
+            row.get("attempt_id"),
+            row.get("example_code"),
+            row.get("example_version"),
+            row.get("pair_code"),
+        )
+        phases = grouped.setdefault(key, {})
+        phases.setdefault(str(row.get("phase")), row)
+
+    result: list[dict[str, Any]] = []
+    for key, phases in grouped.items():
+        source = phases.get("shown") or phases.get("after_view") or phases.get("independent")
+        if source is None:
+            source = next(iter(phases.values()))
+        row = {field: source.get(field) for field in PAIR_EXPORT_FIELDS}
+        row.update(
+            {
+                "attempt_id": key[0],
+                "example_code": key[1],
+                "example_version": key[2],
+                "pair_code": key[3],
+                "independent_category": phases.get("independent", {}).get("category"),
+                "shown_category": phases.get("shown", {}).get("shown_category"),
+                "after_view_category": phases.get("after_view", {}).get("category"),
+                "evaluation_count": sum(len(phase_rows) for phase_rows in [phases]),
+            }
+        )
+        result.append(row)
+    return result
+
+
 def build_pilot_metrics(
     attempts: list[dict[str, Any]],
     evaluations: list[dict[str, Any]],
@@ -59,13 +122,9 @@ def build_pilot_metrics(
             repeat_matches += 1
 
     event_reasons = Counter(
-        str(row.get("reason_code"))
-        for row in events
-        if _non_empty(row.get("reason_code"))
+        str(row.get("reason_code")) for row in events if _non_empty(row.get("reason_code"))
     )
-    citation_answers = Counter(
-        row.get("a_citation_explicit") or "missing" for row in after_view
-    )
+    citation_answers = Counter(row.get("a_citation_explicit") or "missing" for row in after_view)
     completion_without_help = sum(row.get("helped") == "no" for row in evaluations)
     attempt_errors = sum(
         row.get("outcome") in {"error", "failed"} or _non_empty(row.get("error_code"))
