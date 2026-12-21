@@ -32,6 +32,11 @@ if [ "${BOOTSTRAP_DEMO_REFERENCE:-false}" = "true" ]; then
     fi
 fi
 
+if [ -n "${BOOTSTRAP_ADMIN_LOGIN:-}" ] || [ -n "${BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
+    python -m app.scripts.bootstrap_render_admin
+    unset BOOTSTRAP_ADMIN_LOGIN BOOTSTRAP_ADMIN_PASSWORD
+fi
+
 auth_mode="${AUTH_MODE:-accounts}"
 case "$auth_mode" in
 accounts)
