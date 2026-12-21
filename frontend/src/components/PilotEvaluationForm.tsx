@@ -37,7 +37,7 @@ export function PilotEvaluationForm({ applicationId, attemptId, itemId, diagnosi
         aCitationExplicit: agreement || undefined,
       }, new AbortController().signal)
       setStatus('Оценка сохранена.')
-      onPilotEvent?.('app.completed', { item_id: itemId, diagnosis_id: diagnosisId })
+      onPilotEvent?.('app.review_submitted', { rating: rating ? Number(rating) : undefined })
     } catch {
       setStatus('Не удалось сохранить оценку. Повторите попытку.')
     }
