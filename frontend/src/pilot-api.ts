@@ -37,8 +37,8 @@ export async function sendPilotEvents(events: PilotEvent[], signal: AbortSignal)
 
 export async function submitPilotEvaluation(value: {
   applicationId: string, attemptId?: string | null, exampleCode: string, exampleVersion: string,
-  pairCode: string, itemId: string, diagnosisId: string, phase: 'shown' | 'after_view',
-  category?: string, rating?: number, aCitationExplicit?: string
+  pairCode: string, itemId: string, diagnosisId: string, phase: 'independent' | 'shown' | 'after_view',
+  category?: string, rating?: number, aCitationExplicit?: string, seenBefore?: boolean
 }, signal: AbortSignal): Promise<void> {
   await fetchApi('/applications/' + encodeURIComponent(value.applicationId) + '/pilot-evaluations', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -46,7 +46,7 @@ export async function submitPilotEvaluation(value: {
       attempt_id: value.attemptId, example_code: value.exampleCode, example_version: value.exampleVersion,
       pair_code: value.pairCode, item_id: value.itemId, diagnosis_id: value.diagnosisId,
       phase: value.phase, category: value.category, rating: value.rating,
-      a_citation_explicit: value.aCitationExplicit,
+      a_citation_explicit: value.aCitationExplicit, seen_before: value.seenBefore,
     }), signal,
   })
 }

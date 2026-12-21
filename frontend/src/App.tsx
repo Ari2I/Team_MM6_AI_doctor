@@ -187,6 +187,7 @@ function Workspace() {
 
       {result && <ResultView key={result.application.id} card={result} busy={busy} pilotAttemptId={pilotAttemptId}
         pilotExampleCode={pilotExampleCode} pilotExampleVersion={pilotExampleVersion}
+        pilotEnabled={pilotEnabled} pilotParticipation={pilotParticipation}
         onDownload={() => { void request(signal => downloadReport(result.application.id, signal)) }}
         onReset={() => choose(null)}/>}
     </main>

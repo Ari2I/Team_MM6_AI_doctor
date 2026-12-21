@@ -4,6 +4,7 @@ import { IssueList } from './Notices'
 import { PurchaseTable } from './PurchaseTable'
 import { SummaryCard } from './SummaryCard'
 import { AIReportPanel } from './AIReportPanel'
+import { IndependentEvaluationPanel } from './IndependentEvaluationPanel'
 
 type Props = {
   card: ApplicationCard
@@ -13,11 +14,13 @@ type Props = {
   pilotAttemptId?: string | null
   pilotExampleCode?: string
   pilotExampleVersion?: string
+  pilotEnabled?: boolean
+  pilotParticipation?: boolean | null
 }
 
 // Экран результата. Только показ данных: все расчёты уже сделал backend.
 export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
-  pilotExampleCode, pilotExampleVersion }: Props) {
+  pilotExampleCode, pilotExampleVersion, pilotEnabled, pilotParticipation }: Props) {
   const app = card.application
   const total = app.category_shares?.total_amount
   const reviewCount = card.items.filter(itemNeedsReview).length
@@ -50,6 +53,10 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
     </div>
 
     <SummaryCard card={card}/>
+
+    {pilotEnabled && pilotParticipation === true && <IndependentEvaluationPanel
+      applicationId={app.id} attemptId={pilotAttemptId} exampleCode={pilotExampleCode}
+      exampleVersion={pilotExampleVersion} items={card.items}/>}
 
     {app.reference_is_synthetic === true && <div className="notice warn">
       Использован синтетический справочник. Результат требует проверки по рабочим источникам.
