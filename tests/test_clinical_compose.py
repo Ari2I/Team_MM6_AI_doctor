@@ -82,6 +82,7 @@ def test_external_profile_requires_https_cookie_and_trusted_proxy(render):
     assert api["environment"]["AUTH_SECURITY_HEADERS_PROFILE"] == "production"
     assert api["environment"]["FORWARDED_ALLOW_IPS"] == "172.30.0.2"
     assert api["networks"]["external_proxy"]["ipv4_address"] == "172.30.0.3"
+    assert "default" in web["networks"]
     assert web["networks"]["external_proxy"]["ipv4_address"] == "172.30.0.2"
     assert len(web["ports"]) == 1
     assert web["ports"][0]["published"] == "8080"

@@ -35,6 +35,7 @@ services:
         bind:
           create_host_path: false
     networks:
+      default: {}
       external_proxy:
         ipv4_address: 172.30.0.2
     healthcheck:

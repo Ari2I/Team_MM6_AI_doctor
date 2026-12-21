@@ -179,14 +179,25 @@ AI не вызывается; отсутствие AI-отчёта ожидае�
 `AUTH_COOKIE_SECURE=true` и production-профиль настроек. В `AUTH_TRUSTED_ORIGINS`
 укажите точный HTTPS-origin интерфейса.
 
+Для стенда с клиническим snapshot добавьте `docker-compose.clinical.yml`. Он
+запускает `clinical-sync --watch`, а web подключается к обычной bridge-сети для
+публикации HTTPS и к `external_proxy` для связи с API.
+
 ```bash
 export WEB_PORT=18443
 export AUTH_TRUSTED_ORIGINS='["https://vrach.example.test:18443"]'
 export WEB_TLS_CERT=/secure/path/server.crt
 export WEB_TLS_KEY=/secure/path/server.key
 
-dc_demo -f docker-compose.external.yml build api web
-dc_demo -f docker-compose.external.yml up -d --wait --wait-timeout 180 db api web
+dc_demo() {
+  docker compose --env-file /dev/null -p vrach-customer \
+    -f docker-compose.yml -f docker-compose.clinical.yml \
+    -f docker-compose.defense.yml \
+    -f docker-compose.external.yml "$@"
+}
+
+dc_demo build api web clinical-sync
+dc_demo up -d --wait --wait-timeout 180 db api web clinical-sync
 ```
 
 Откройте `https://vrach.example.test:18443/`. API не публикуется отдельным
