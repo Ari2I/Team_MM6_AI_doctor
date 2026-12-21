@@ -66,6 +66,7 @@ def pilot_config(
         enabled=settings.mode == "metadata",
         catalog_version=settings.event_catalog_version,
         notice_version="pilot-notice.1",
+        retention_days=settings.retention_days,
     )
 
 

@@ -19,6 +19,7 @@ def test_pilot_is_disabled_by_default() -> None:
         )
     assert config.status_code == 200
     assert config.json()["enabled"] is False
+    assert config.json()["retention_days"] == 30
     assert attempt.status_code == 404
     assert attempt.json()["errors"][0]["code"] == "collection_disabled"
 

@@ -1,6 +1,8 @@
 import { fetchApi } from './api'
 
-export type PilotConfig = { enabled: boolean, catalog_version: 'ux.1', notice_version: string }
+export type PilotConfig = {
+  enabled: boolean, catalog_version: 'ux.1', notice_version: string, retention_days: number
+}
 export type PilotAttempt = { id: string, pilot_id: string, example_code: string, example_version: string, retry_of: string | null }
 export type PilotEvent = {
   event_id: string

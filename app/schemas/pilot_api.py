@@ -74,3 +74,4 @@ class PilotConfigView(BaseModel):
     enabled: bool
     catalog_version: str
     notice_version: str
+    retention_days: int

@@ -43,6 +43,7 @@ function Workspace() {
   const [pilotParticipation, setPilotParticipation] = useState<boolean | null>(null)
   const [pilotAttemptId, setPilotAttemptId] = useState<string | null>(null)
   const [pilotNoticeVersion, setPilotNoticeVersion] = useState('pilot-notice.1')
+  const [pilotRetentionDays, setPilotRetentionDays] = useState(30)
   const [pilotExampleCode, setPilotExampleCode] = useState('unspecified')
   const [pilotExampleVersion, setPilotExampleVersion] = useState('unspecified')
   const pilotSequence = useRef(0)
@@ -53,6 +54,7 @@ function Workspace() {
     pilotConfig(controller.signal).then(config => {
       setPilotEnabled(config.enabled)
       setPilotNoticeVersion(config.notice_version)
+      setPilotRetentionDays(config.retention_days)
       if (!config.enabled) setPilotParticipation(null)
     }).catch(() => undefined)
     return () => controller.abort()
@@ -175,7 +177,7 @@ function Workspace() {
     <main>
       {pilotEnabled && pilotParticipation === null && <div className="notice warn" role="status">
         <strong>Тестовый режим</strong>
-        <p>Сохраняются метаданные действий и оценки для синтетических заявок. Доступ имеют участники пилота и назначенные аналитики.</p>
+        <p>Цель — оценить качество рекомендаций и удобство работы на синтетических заявках. Сохраняются метаданные действий и оценки на {pilotRetentionDays} дней. Доступ имеют участники пилота и назначенные аналитики.</p>
         <button className="button primary" onClick={() => { void confirmPilotParticipation() }}>Участвовать</button>
         <button className="button secondary" onClick={() => {
           setPilotParticipation(false)
