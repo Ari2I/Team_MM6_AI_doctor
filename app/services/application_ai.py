@@ -16,6 +16,18 @@ from app.services.integration_client import IntegrationWorkerClient
 from app.services.integration_mapping import IntegrationMappingError, prepare_integration_request
 
 
+def _field_names(value: object, prefix: str = "") -> list[str]:
+    names: list[str] = []
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            names.append(path)
+            names.extend(_field_names(nested, path))
+    elif isinstance(value, list) and value and isinstance(value[0], dict):
+        names.extend(_field_names(value[0], f"{prefix}[]"))
+    return names
+
+
 @dataclass(repr=False)
 class ApplicationAI:
     """Только проверенные пары или общая безопасная причина fallback."""
@@ -57,6 +69,7 @@ def analyze_network_application(
             "embedding_revision": retrieval.get("embedding_revision"),
             "embedding_dimension": retrieval.get("embedding_dimension"),
             "corpus_fingerprint": retrieval.get("corpus_fingerprint"),
+            "request_field_names": sorted(_field_names(prepared.payload))[:32],
         }
         # Ошибка сохранения не должна оставлять наполовину записанный AI-отчёт
         # или уничтожать детерминированную карточку. Внешняя транзакция остаётся.

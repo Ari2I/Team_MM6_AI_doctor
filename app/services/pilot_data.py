@@ -157,6 +157,7 @@ def record_pipeline_trace(
     application_id: UUID | None = None,
     analysis_run_id: UUID | None = None,
     error_code: str | None = None,
+    sent_field_names: list[str] | None = None,
 ) -> None:
     if stage not in PIPELINE_STAGES or status not in {"started", "completed", "fallback", "error"}:
         raise ValueError("Недопустимый этап или исход трассы пилота.")
@@ -169,5 +170,6 @@ def record_pipeline_trace(
             stage=stage,
             status=status,
             error_code=error_code,
+            sent_field_names=sent_field_names or [],
         )
     )

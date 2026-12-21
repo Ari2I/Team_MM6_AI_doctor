@@ -160,6 +160,7 @@ def analyze_application(
 
         network = None
         if settings.mode == "network":
+            request_field_names: list[str] = []
             if pilot_attempt_id is not None:
                 record_pipeline_trace(
                     session,
@@ -168,6 +169,7 @@ def analyze_application(
                     analysis_run_id=application.analysis_run_id,
                     stage="ai_dispatch",
                     status="started",
+                    sent_field_names=request_field_names,
                 )
             for item in items:
                 if snapshot is not None:
@@ -183,6 +185,8 @@ def analyze_application(
                     item.match_note = None
             session.flush()
             network = analyze_network_application(session, application, settings, snapshot)
+            if network is not None:
+                request_field_names = network.diagnostics.get("request_field_names", [])
             if pilot_attempt_id is not None:
                 record_pipeline_trace(
                     session,
@@ -191,6 +195,7 @@ def analyze_application(
                     analysis_run_id=application.analysis_run_id,
                     stage="ai_response",
                     status="completed" if network is not None else "fallback",
+                    sent_field_names=request_field_names,
                 )
                 if network is not None:
                     diagnostics = network.diagnostics
@@ -203,6 +208,7 @@ def analyze_application(
                         stage="search_kr",
                         status="completed",
                         source=retrieval_method or "unknown",
+                            sent_field_names=request_field_names,
                     )
                     if retrieval_method == "vector":
                         record_pipeline_trace(
@@ -213,6 +219,7 @@ def analyze_application(
                             stage="embeddings",
                             status="completed",
                             source=str(diagnostics.get("embedding_model") or "unknown"),
+                            sent_field_names=request_field_names,
                         )
                     if diagnostics.get("provider_calls", 0):
                         record_pipeline_trace(
@@ -224,6 +231,7 @@ def analyze_application(
                             status="completed",
                             source="GigaChat",
                             token_count=diagnostics.get("token_count"),
+                            sent_field_names=request_field_names,
                         )
                     record_pipeline_trace(
                         session,
@@ -232,6 +240,7 @@ def analyze_application(
                         analysis_run_id=application.analysis_run_id,
                         stage="check_evidence",
                         status="completed",
+                        sent_field_names=request_field_names,
                     )
 
         all_checks: list[ItemCheck] = []
