@@ -67,6 +67,8 @@ class ApplicationDetails(ApplicationListEntry):
 
 
 class CheckDetails(BaseModel):
+    item_id: UUID | None = Field(default=None, description="Идентификатор позиции")
+    diagnosis_id: UUID | None = Field(default=None, description="Идентификатор диагноза")
     diagnosis: str = Field(description="Диагноз проверенной пары", examples=["Учебный диагноз 01"])
     category: DrugCategory | None = Field(default=None, description="Код категории", examples=["А"])
     category_label: str | None = Field(

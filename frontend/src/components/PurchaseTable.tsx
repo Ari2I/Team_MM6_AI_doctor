@@ -2,11 +2,17 @@ import { Fragment, useState } from 'react'
 import type { ItemDetails } from '../contract'
 import { itemHasNoCategory, itemNeedsReview, money } from '../lib/labels'
 import { CheckBlock, CheckLine } from './CheckBlock'
+import type { PilotEventLogger } from '../pilot-api'
 
 type Filter = 'all' | 'review' | 'nocategory'
 
 // Таблица покупок. Проверки по диагнозам стоят прямо под своей позицией, категории не пересчитываются.
-export function PurchaseTable({ items }: { items: ItemDetails[] }) {
+export function PurchaseTable({ items, applicationId, attemptId, exampleCode, exampleVersion, onPilotEvent,
+  pilotEvaluationAllowed }: {
+  items: ItemDetails[], applicationId?: string, attemptId?: string | null,
+  exampleCode?: string, exampleVersion?: string, onPilotEvent?: PilotEventLogger,
+  pilotEvaluationAllowed?: boolean
+}) {
   const [filter, setFilter] = useState<Filter>('all')
   const [openIndex, setOpenIndex] = useState<number | null>(null)
 
@@ -53,7 +59,10 @@ export function PurchaseTable({ items }: { items: ItemDetails[] }) {
                   : <span className="muted">Проверок нет</span>}</td>
                 <td className="col-toggle">
                   {item.checks.length > 0 && <button className="link-button" aria-expanded={open}
-                    onClick={() => setOpenIndex(open ? null : index)}>
+                    onClick={() => {
+                      setOpenIndex(open ? null : index)
+                      if (!open) onPilotEvent?.('app.review_opened', { item_row: item.row_number })
+                    }}>
                     {open ? 'Скрыть ▲' : 'Подробнее ▼'}
                   </button>}
                 </td>
@@ -62,7 +71,10 @@ export function PurchaseTable({ items }: { items: ItemDetails[] }) {
                 <div className="details">
                   {item.match_confidence != null &&
                     <small className="muted">Уверенность сопоставления МНН: {Math.round(item.match_confidence * 100)}%</small>}
-                  {item.checks.map((check, checkIndex) => <CheckBlock key={checkIndex} check={check}/>)}
+                  {item.checks.map((check, checkIndex) => <CheckBlock key={checkIndex} check={check}
+                    applicationId={applicationId} attemptId={attemptId}
+                    exampleCode={exampleCode} exampleVersion={exampleVersion} onPilotEvent={onPilotEvent}
+                    pilotEvaluationAllowed={pilotEvaluationAllowed}/>)}
                 </div>
               </td></tr>}
             </Fragment>

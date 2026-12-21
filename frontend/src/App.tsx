@@ -8,6 +8,7 @@ import { UploadForm } from './components/UploadForm'
 import type { Identity, User } from './auth-contract'
 import { logout, me } from './auth-api'
 import { cancelWork, connectSession, errorText, resetSession, sessionSignal } from './auth-session'
+import { createPilotAttempt, pilotConfig, sendPilotEvents } from './pilot-api'
 import { LoginForm } from './components/LoginForm'
 import { MyApplications } from './components/MyApplications'
 import { AdminAudit } from './components/AdminAudit'
@@ -38,9 +39,49 @@ function Workspace() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const current = useRef<AbortController | null>(null)
+  const [pilotEnabled, setPilotEnabled] = useState(false)
+  const [pilotParticipation, setPilotParticipation] = useState<boolean | null>(null)
+  const [pilotAttemptId, setPilotAttemptId] = useState<string | null>(null)
+  const [pilotNoticeVersion, setPilotNoticeVersion] = useState('pilot-notice.1')
+  const [pilotRetentionDays, setPilotRetentionDays] = useState(30)
+  const [pilotExampleCode, setPilotExampleCode] = useState('unspecified')
+  const [pilotExampleVersion, setPilotExampleVersion] = useState('unspecified')
+  const pilotSequence = useRef(0)
 
-  async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>) {
-    current.current?.abort()
+  useEffect(() => {
+    if (import.meta.env.VITE_AUTH_MODE !== 'accounts') return
+    const controller = new AbortController()
+    pilotConfig(controller.signal).then(config => {
+      setPilotEnabled(config.enabled)
+      setPilotNoticeVersion(config.notice_version)
+      setPilotRetentionDays(config.retention_days)
+      if (!config.enabled) setPilotParticipation(null)
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [])
+
+  function pilotEvent(
+    eventName: string, payload: Record<string, unknown> = {}, attemptOverride?: string,
+  ) {
+    const attemptId = attemptOverride ?? pilotAttemptId
+    if (!pilotEnabled || pilotParticipation !== true || !attemptId) return
+    const event = {
+      event_id: crypto.randomUUID(), attempt_id: attemptId, catalog_version: 'ux.1' as const,
+      event_name: eventName, source: 'frontend' as const, sequence_no: ++pilotSequence.current, payload,
+    }
+    void sendPilotEvents([event], new AbortController().signal).catch(() => undefined)
+  }
+
+  async function confirmPilotParticipation() {
+    setPilotParticipation(true)
+  }
+
+  async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>,
+    events: { success?: string, failure?: string } = {}) {
+    if (current.current) {
+      current.current.abort()
+      pilotEvent('app.cancelled')
+    }
     const controller = new AbortController()
     current.current = controller
     const signal = import.meta.env.VITE_AUTH_MODE === 'accounts'
@@ -48,9 +89,11 @@ function Workspace() {
     setBusy(true)
     setIssues([])
     setMessage('')
+    const requestStarted = performance.now()
     try {
       const data = await operation(signal)
       if (signal.aborted) return
+      if (events.success) pilotEvent(events.success, { duration_ms: Math.round(performance.now() - requestStarted) })
       if (data) {
         if (import.meta.env.VITE_AUTH_MODE === 'accounts') setFile(null)
         setResult(data)
@@ -58,6 +101,9 @@ function Workspace() {
       }
     } catch (error) {
       if (signal.aborted) return
+      if (events.failure) pilotEvent(events.failure, {
+        error_code: error instanceof RequestError ? error.issues[0]?.code ?? 'request_failed' : 'request_failed',
+      })
       setMessage(error instanceof Error ? error.message : 'Не удалось выполнить запрос.')
       if (error instanceof RequestError) setIssues(error.issues)
     } finally {
@@ -79,13 +125,36 @@ function Workspace() {
     setMessage('')
     setBusy(false)
     history.replaceState(null, '', location.pathname)
+    if (value) pilotEvent('app.file_selected')
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!file) return
     setResult(null)
-    void request(signal => uploadApplication(file, signal))
+    void request(async signal => {
+      let attemptId: string | undefined
+      const hadAttempt = Boolean(pilotAttemptId)
+      if (pilotEnabled && pilotParticipation === true) {
+        const attempt = await createPilotAttempt(
+          { pilot_id: import.meta.env.VITE_PILOT_ID ?? 'pilot',
+            example_code: import.meta.env.VITE_PILOT_EXAMPLE_CODE ?? 'unspecified',
+            example_version: import.meta.env.VITE_PILOT_EXAMPLE_VERSION ?? 'unspecified',
+            retry_of: pilotAttemptId ?? undefined }, signal,
+        )
+        attemptId = attempt.id
+        setPilotAttemptId(attempt.id)
+        setPilotExampleCode(attempt.example_code)
+        setPilotExampleVersion(attempt.example_version)
+        pilotSequence.current = 0
+        if (!hadAttempt) {
+          pilotEvent('app.notice_seen', { notice_version: pilotNoticeVersion }, attempt.id)
+          pilotEvent('app.participation_confirmed', {}, attempt.id)
+        }
+      }
+      pilotEvent('app.upload_started', {}, attemptId ?? undefined)
+      return uploadApplication(file, signal, attemptId ?? undefined)
+    }, { success: 'app.upload_succeeded', failure: 'app.upload_failed' })
   }
 
   // ---- Дальше только то, что видит пользователь. ----
@@ -93,6 +162,15 @@ function Workspace() {
 
   return <>
     <main>
+      {pilotEnabled && pilotParticipation === null && <div className="notice warn" role="status">
+        <strong>Тестовый режим</strong>
+        <p>Цель — оценить качество рекомендаций и удобство работы на синтетических заявках. Сохраняются метаданные действий и оценки на {pilotRetentionDays} дней. Доступ имеют участники пилота и назначенные аналитики.</p>
+        <button className="button primary" onClick={() => { void confirmPilotParticipation() }}>Участвовать</button>
+        <button className="button secondary" onClick={() => {
+          setPilotParticipation(false)
+          pilotEvent('app.participation_declined')
+        }}>Продолжить без сбора</button>
+      </div>}
       {!result && !busy && <section className="intro">
         <div className="eyebrow">Материальная помощь</div>
         <h1>Проверка расходов по диагнозам</h1>
@@ -104,8 +182,15 @@ function Workspace() {
       {busy && !result && <Loading/>}
       {hasError && <ErrorBox message={message} issues={issues}/>}
 
-      {result && <ResultView key={result.application.id} card={result} busy={busy}
-        onDownload={() => { void request(signal => downloadReport(result.application.id, signal)) }}
+      {result && <ResultView key={result.application.id} card={result} busy={busy} pilotAttemptId={pilotAttemptId}
+        pilotExampleCode={pilotExampleCode} pilotExampleVersion={pilotExampleVersion}
+        pilotEnabled={pilotEnabled} pilotParticipation={pilotParticipation} onPilotEvent={pilotEvent}
+        onDownload={() => {
+          pilotEvent('app.report_requested', { application_id: result.application.id })
+          void request(signal => downloadReport(result.application.id, signal), {
+            success: 'app.report_received', failure: 'app.request_failed',
+          })
+        }}
         onReset={() => choose(null)}/>}
     </main>
   </>

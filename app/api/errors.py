@@ -24,18 +24,25 @@ async def request_validation_error(request: Request, exc: RequestValidationError
 
 
 async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
-    message = (
-        "Запрошенный ресурс не найден."
-        if exc.status_code == 404
-        else "Не удалось обработать запрос."
-    )
+    code = exc.headers.get("X-Pilot-Error", "http_error") if exc.headers else "http_error"
+    messages = {
+        "collection_disabled": "Сбор тестовых данных выключен.",
+        "forbidden": "Недостаточно прав.",
+        "not_found": "Запрошенный ресурс не найден.",
+        "invalid_request": "Параметры запроса имеют недопустимое значение.",
+        "export_too_large": "Размер выгрузки превышает допустимый лимит.",
+        "report_not_ready": "Результат для оценки недоступен.",
+        "collection_overloaded": "Сбор событий временно перегружен.",
+        "http_error": "Не удалось обработать запрос.",
+    }
+    message = messages.get(code, messages["http_error"])
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "errors": [
                 {
                     "level": "critical",
-                    "code": "http_error",
+                    "code": code,
                     "message": message,
                     "row": None,
                     "column": None,

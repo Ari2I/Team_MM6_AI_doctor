@@ -23,6 +23,7 @@ from app.config import (
     DISCLAIMER,
     AISettings,
     get_access_settings,
+    get_test_data_settings,
     get_validation_settings,
 )
 from app.models import (
@@ -32,6 +33,7 @@ from app.models import (
     ApplicationItem,
     ApplicationStatus,
     ItemCheck,
+    PilotAttempt,
     ReferenceVersion,
     User,
     ValidationIssue,
@@ -57,6 +59,7 @@ from app.services.application_access import (
 from app.services.audit import AuditUnavailable, write_application_event
 from app.services.excel_parser import ExcelParseError, parse_excel
 from app.services.integration_upload import IntegrationUploadError, application_from_ai_workbook
+from app.services.pilot_data import record_pipeline_trace
 from app.services.presentation import humanize_warning_text
 from app.services.report import build_report
 from app.services.validator import validate_file, validate_parse_result
@@ -160,6 +163,8 @@ def _card(application: Application, session: Session | None = None) -> Applicati
     for item in sorted(application.items, key=lambda value: value.row_number):
         checks = [
             CheckDetails(
+                item_id=getattr(item, "id", None),
+                diagnosis_id=getattr(check, "diagnosis_id", None),
                 diagnosis=check.diagnosis.name,
                 category=check.category,
                 category_label=CATEGORY_LABELS.get(check.category.value)
@@ -238,20 +243,63 @@ def create_application(
         str | None,
         Form(description="Возрастная группа adult/child для технических режимов template/offline"),
     ] = None,
+    attempt_id: Annotated[
+        UUID | None,
+        Form(description="Идентификатор попытки пилотного тестирования"),
+    ] = None,
     user: Annotated[User | None, Depends(application_secretary)] = None,
 ) -> ApplicationCard | JSONResponse:
     started = monotonic()
+    pilot_attempt = None
+    if get_test_data_settings().mode == "metadata" and attempt_id is not None:
+        if user is None:
+            return JSONResponse(status_code=404, content=application_not_found())
+        pilot_attempt = session.scalar(
+            select(PilotAttempt).where(
+                PilotAttempt.id == attempt_id,
+                PilotAttempt.actor_user_id == user.id,
+            )
+        )
+        if pilot_attempt is None:
+            return JSONResponse(status_code=404, content=application_not_found())
+
+    def pilot_trace(
+        stage: str,
+        trace_status: str,
+        error_code: str | None = None,
+        commit: bool = False,
+    ) -> None:
+        if pilot_attempt is None:
+            return
+        try:
+            record_pipeline_trace(
+                session,
+                attempt_id=pilot_attempt.id,
+                analysis_run_id=pilot_attempt.analysis_run_id,
+                stage=stage,
+                status=trace_status,
+                error_code=error_code,
+            )
+            if commit:
+                session.commit()
+        except Exception:
+            session.rollback()
+
+    pilot_trace("parse", "started")
     if age_group not in {None, "", "adult", "child"}:
+        pilot_trace("parse", "error", "invalid_age_group", commit=True)
         file.file.close()
         return _error("invalid_age_group", "Выберите возрастную группу: взрослые или дети.")
     settings = get_validation_settings()
     file_report = validate_file(file.filename or "", file.size or 0)
     if not file_report.is_valid:
+        pilot_trace("parse", "error", "invalid_file", commit=True)
         file.file.close()
         return _issues_response(file_report.issues)
     try:
         content = file.file.read(settings.max_excel_size_bytes + 1)
         if len(content) > settings.max_excel_size_bytes:
+            pilot_trace("parse", "error", "file_too_large", commit=True)
             return _error("file_too_large", "Размер файла превышает допустимый лимит.")
         application = application_from_ai_workbook(
             content,
@@ -263,18 +311,24 @@ def create_application(
         if application is None:
             parsed = parse_excel(content)
     except IntegrationUploadError as error:
+        pilot_trace("parse", "error", "parse_issue", commit=True)
         return _error("parse_issue", str(error))
     except ExcelParseError:
+        pilot_trace("parse", "error", "invalid_excel", commit=True)
         return _error(
             "invalid_excel", "Не удалось прочитать файл Excel. Передайте исправный файл XLSX."
         )
     finally:
         file.file.close()
 
+    pilot_trace("parse", "completed")
+
     if application is None:
         diagnoses = diagnoses or []
+        pilot_trace("validate", "started")
         report = validate_parse_result(parsed, diagnoses)
         if not report.is_valid:
+            pilot_trace("validate", "error", "validation_failed", commit=True)
             return _issues_response(report.issues)
 
         application = Application(
@@ -313,11 +367,17 @@ def create_application(
             )
             for issue in report.issues
         ]
+        pilot_trace("validate", "completed")
+    else:
+        pilot_trace("validate", "completed")
     if user is not None:
         application.created_by = user.id
     session.add(application)
     try:
         session.flush()
+        if pilot_attempt is not None:
+            pilot_attempt.application_id = application.id
+            pilot_attempt.analysis_run_id = application.analysis_run_id
         if user is not None:
             write_application_event(
                 session, "application.created", application.id, actor_user_id=user.id
@@ -337,7 +397,14 @@ def create_application(
                 ]
             ).model_dump(mode="json"),
         )
-    application = analyze_application(session, application.id)
+    application = analyze_application(
+        session, application.id, pilot_attempt_id=pilot_attempt.id if pilot_attempt else None
+    )
+    if pilot_attempt is not None:
+        pilot_attempt.analysis_run_id = application.analysis_run_id
+        pilot_attempt.finished_at = application.updated_at
+        pilot_attempt.outcome = application.status.value
+        session.commit()
     logger.info(
         "application_id=%s status=%s processing_seconds=%.3f",
         application.id,

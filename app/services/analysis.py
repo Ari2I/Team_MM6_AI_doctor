@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select
@@ -27,6 +28,7 @@ from app.services.application_ai import (
 )
 from app.services.integration_mapping import diagnoses_for_item
 from app.services.matching import match_diagnosis, match_drug
+from app.services.pilot_data import record_pipeline_trace
 from app.services.rules import check_pair, detect_conflicts
 from app.services.summary import (
     best_category,
@@ -66,7 +68,11 @@ def _load_snapshot(session: Session) -> ReferenceSnapshot:
 
 
 def _set_error(
-    session: Session, application: Application, *, clear_checks: bool = False
+    session: Session,
+    application: Application,
+    *,
+    clear_checks: bool = False,
+    pilot_attempt_id: UUID | None = None,
 ) -> Application:
     application.analysis_run_id = uuid4()
     archive_ai_result(session, session.get(ApplicationAIResult, application.id))
@@ -88,15 +94,29 @@ def _set_error(
     application.requires_review = True
     application.warning_message = "Анализ не завершён: требуется проверка человеком."
     session.commit()
+    if pilot_attempt_id is not None:
+        record_pipeline_trace(
+            session,
+            attempt_id=pilot_attempt_id,
+            application_id=application.id,
+            analysis_run_id=application.analysis_run_id,
+            stage="error",
+            status="error",
+            error_code="analysis_failed",
+        )
+        session.commit()
     return application
 
 
-def analyze_application(session: Session, application_id: UUID | str) -> Application:
+def analyze_application(
+    session: Session, application_id: UUID | str, pilot_attempt_id: UUID | None = None
+) -> Application:
     """Полностью пересчитать заявку; повторный запуск заменяет старые pair-checks."""
     application = session.get(Application, application_id)
     if application is None:
         raise AnalysisError("Заявка не найдена.")
     settings: AISettings | None = None
+    snapshot: ReferenceSnapshot | None = None
     previous_run_id: UUID | None = None
     lock_acquired = False
     try:
@@ -104,6 +124,21 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
         ai_adapter = AIAdapter() if settings.use_backend_reference else None
         if ai_adapter is not None:
             settings = ai_adapter.settings
+
+        def write_trace(**values: object) -> None:
+            if pilot_attempt_id is None:
+                return
+            record_pipeline_trace(
+                session,
+                attempt_id=pilot_attempt_id,
+                application_id=application.id,
+                analysis_run_id=application.analysis_run_id,
+                backend_revision=settings.backend_revision or None,
+                ai_revision=settings.library_revision or None,
+                reference_version=snapshot.reference_version if snapshot else None,
+                **values,
+            )
+
         # Как в save_ai_result: сначала заявка, затем её снимок. Блокировка
         # удерживается до общего commit карточки и AI-отчёта.
         locked = session.execute(
@@ -117,6 +152,8 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
         previous_run_id = application.analysis_run_id
         lock_acquired = True
         application.analysis_run_id = uuid4()
+        if pilot_attempt_id is not None:
+            write_trace(stage="classify", status="started")
         snapshot = _load_snapshot(session) if settings.use_backend_reference else None
         items = list(application.items)
         archive_ai_result(session, session.get(ApplicationAIResult, application.id))
@@ -133,6 +170,11 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
 
         network = None
         if settings.mode == "network":
+            request_field_names: list[str] = []
+            if pilot_attempt_id is not None:
+                write_trace(
+                    stage="ai_dispatch", status="started", sent_field_names=request_field_names
+                )
             for item in items:
                 if snapshot is not None:
                     matched = match_drug(item.drug_name or "", snapshot)
@@ -146,7 +188,47 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
                     item.match_confidence = None
                     item.match_note = None
             session.flush()
+            network_started = monotonic()
             network = analyze_network_application(session, application, settings, snapshot)
+            network_duration_ms = round((monotonic() - network_started) * 1000)
+            if network is not None:
+                request_field_names = network.diagnostics.get("request_field_names", [])
+            if pilot_attempt_id is not None:
+                write_trace(
+                    stage="ai_response",
+                    status="completed" if network is not None else "fallback",
+                    duration_ms=network_duration_ms,
+                    sent_field_names=request_field_names,
+                )
+                if network is not None:
+                    diagnostics = network.diagnostics
+                    retrieval_method = diagnostics.get("retrieval_method")
+                    write_trace(
+                        stage="search_kr",
+                        status="completed",
+                        source=retrieval_method or "unknown",
+                        sent_field_names=request_field_names,
+                    )
+                    if retrieval_method == "vector":
+                        write_trace(
+                            stage="embeddings",
+                            status="completed",
+                            source=str(diagnostics.get("embedding_model") or "unknown"),
+                            sent_field_names=request_field_names,
+                        )
+                    if diagnostics.get("provider_calls", 0):
+                        write_trace(
+                            stage="model_call",
+                            status="completed",
+                            source="GigaChat",
+                            token_count=diagnostics.get("token_count"),
+                            sent_field_names=request_field_names,
+                        )
+                    write_trace(
+                        stage="check_evidence",
+                        status="completed",
+                        sent_field_names=request_field_names,
+                    )
 
         all_checks: list[ItemCheck] = []
         item_best: list[dict[str, object]] = []
@@ -219,6 +301,8 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
             item_best.append({"amount": item.amount, "best_category": best_category(detected)})
 
         session.flush()
+        if pilot_attempt_id is not None:
+            write_trace(stage="persist_result", status="completed")
         shares = category_shares(item_best)
         has_review = any(check.needs_review for check in all_checks)
         decision = compute_traffic_light(shares, has_review)
@@ -243,6 +327,8 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
                 [human_report["summary"], human_report["recommendation_note"], application.summary]
             )
         application.status = ApplicationStatus.ANALYZED
+        if pilot_attempt_id is not None:
+            write_trace(stage="complete", status="completed")
         session.commit()
         return application
     except Exception:
@@ -267,4 +353,5 @@ def analyze_application(session: Session, application_id: UUID | str) -> Applica
             session,
             application,
             clear_checks=settings is not None and not settings.use_backend_reference,
+            pilot_attempt_id=pilot_attempt_id,
         )

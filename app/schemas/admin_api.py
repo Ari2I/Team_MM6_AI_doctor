@@ -52,6 +52,18 @@ class AdminUserPage(BaseModel):
     next_cursor: str | None = None
 
 
+class CapabilityChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capability: str = Field(min_length=1, max_length=64)
+
+
+class CapabilityView(BaseModel):
+    capability: str
+    granted_by: UUID | None
+    granted_at: datetime
+
+
 class AuditEventView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
