@@ -3,6 +3,7 @@ import type { CheckDetails } from '../contract'
 import { reviewReasonLabel } from '../contract'
 import { isAiFailure, splitComment } from '../lib/labels'
 import { CategoryBadge } from './CategoryBadge'
+import { PilotEvaluationForm } from './PilotEvaluationForm'
 
 // Превращает адреса https://… в тексте в ссылки. Остальные адреса остаются обычным текстом.
 function LinkedText({ text }: { text: string }) {
@@ -24,7 +25,10 @@ export function CheckLine({ check }: { check: CheckDetails }) {
 }
 
 // Полное описание одной проверки: показывается по кнопке «Подробнее».
-export function CheckBlock({ check }: { check: CheckDetails }) {
+export function CheckBlock({ check, applicationId, attemptId, exampleCode, exampleVersion }: {
+  check: CheckDetails, applicationId?: string, attemptId?: string | null,
+  exampleCode?: string, exampleVersion?: string
+}) {
   const { main, quote } = splitComment(check.comment)
   return <section className="check-block">
     <header>
@@ -45,5 +49,9 @@ export function CheckBlock({ check }: { check: CheckDetails }) {
       <div><dt>Источник</dt><dd>{check.source ? <LinkedText text={check.source}/> : 'не указан'}</dd></div>
       <div><dt>Версия справочника</dt><dd>{check.reference_version ?? 'не указана'}</dd></div>
     </dl>
+    {applicationId && check.item_id && check.diagnosis_id &&
+      <PilotEvaluationForm applicationId={applicationId} attemptId={attemptId}
+        itemId={check.item_id} diagnosisId={check.diagnosis_id}
+        exampleCode={exampleCode} exampleVersion={exampleVersion}/>}
   </section>
 }

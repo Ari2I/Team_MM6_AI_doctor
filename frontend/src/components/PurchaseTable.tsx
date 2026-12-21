@@ -6,7 +6,10 @@ import { CheckBlock, CheckLine } from './CheckBlock'
 type Filter = 'all' | 'review' | 'nocategory'
 
 // Таблица покупок. Проверки по диагнозам стоят прямо под своей позицией, категории не пересчитываются.
-export function PurchaseTable({ items }: { items: ItemDetails[] }) {
+export function PurchaseTable({ items, applicationId, attemptId, exampleCode, exampleVersion }: {
+  items: ItemDetails[], applicationId?: string, attemptId?: string | null,
+  exampleCode?: string, exampleVersion?: string
+}) {
   const [filter, setFilter] = useState<Filter>('all')
   const [openIndex, setOpenIndex] = useState<number | null>(null)
 
@@ -62,7 +65,9 @@ export function PurchaseTable({ items }: { items: ItemDetails[] }) {
                 <div className="details">
                   {item.match_confidence != null &&
                     <small className="muted">Уверенность сопоставления МНН: {Math.round(item.match_confidence * 100)}%</small>}
-                  {item.checks.map((check, checkIndex) => <CheckBlock key={checkIndex} check={check}/>)}
+                  {item.checks.map((check, checkIndex) => <CheckBlock key={checkIndex} check={check}
+                    applicationId={applicationId} attemptId={attemptId}
+                    exampleCode={exampleCode} exampleVersion={exampleVersion}/>)}
                 </div>
               </td></tr>}
             </Fragment>

@@ -162,6 +162,8 @@ def _card(application: Application, session: Session | None = None) -> Applicati
     for item in sorted(application.items, key=lambda value: value.row_number):
         checks = [
             CheckDetails(
+                item_id=item.id,
+                diagnosis_id=check.diagnosis_id,
                 diagnosis=check.diagnosis.name,
                 category=check.category,
                 category_label=CATEGORY_LABELS.get(check.category.value)

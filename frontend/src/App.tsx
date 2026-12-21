@@ -42,6 +42,8 @@ function Workspace() {
   const [pilotEnabled, setPilotEnabled] = useState(false)
   const [pilotParticipation, setPilotParticipation] = useState<boolean | null>(null)
   const [pilotAttemptId, setPilotAttemptId] = useState<string | null>(null)
+  const [pilotExampleCode, setPilotExampleCode] = useState('unspecified')
+  const [pilotExampleVersion, setPilotExampleVersion] = useState('unspecified')
   const pilotSequence = useRef(0)
 
   useEffect(() => {
@@ -76,6 +78,8 @@ function Workspace() {
         new AbortController().signal,
       )
       setPilotAttemptId(attempt.id)
+      setPilotExampleCode(attempt.example_code)
+      setPilotExampleVersion(attempt.example_version)
       pilotSequence.current = 0
       setPilotParticipation(true)
       pilotEvent('app.participation_confirmed', {}, attempt.id)
@@ -147,6 +151,8 @@ function Workspace() {
         )
         attemptId = attempt.id
         setPilotAttemptId(attempt.id)
+        setPilotExampleCode(attempt.example_code)
+        setPilotExampleVersion(attempt.example_version)
         pilotSequence.current = 0
       }
       pilotEvent('app.upload_started', {}, attemptId ?? undefined)
@@ -179,7 +185,8 @@ function Workspace() {
       {busy && !result && <Loading/>}
       {hasError && <ErrorBox message={message} issues={issues}/>}
 
-      {result && <ResultView key={result.application.id} card={result} busy={busy}
+      {result && <ResultView key={result.application.id} card={result} busy={busy} pilotAttemptId={pilotAttemptId}
+        pilotExampleCode={pilotExampleCode} pilotExampleVersion={pilotExampleVersion}
         onDownload={() => { void request(signal => downloadReport(result.application.id, signal)) }}
         onReset={() => choose(null)}/>}
     </main>

@@ -24,6 +24,8 @@ export type Issue = {
   level: string; code: string; message: string; row?: number | null; column?: string | null
 }
 export type CheckDetails = {
+  item_id?: string | null
+  diagnosis_id?: string | null
   diagnosis: string
   category?: Category | null
   category_label?: string | null

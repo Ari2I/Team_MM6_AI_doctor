@@ -10,10 +10,14 @@ type Props = {
   busy: boolean
   onDownload: () => void
   onReset: () => void
+  pilotAttemptId?: string | null
+  pilotExampleCode?: string
+  pilotExampleVersion?: string
 }
 
 // Экран результата. Только показ данных: все расчёты уже сделал backend.
-export function ResultView({ card, busy, onDownload, onReset }: Props) {
+export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
+  pilotExampleCode, pilotExampleVersion }: Props) {
   const app = card.application
   const total = app.category_shares?.total_amount
   const reviewCount = card.items.filter(itemNeedsReview).length
@@ -65,7 +69,8 @@ export function ResultView({ card, busy, onDownload, onReset }: Props) {
             : <span className="muted">Диагнозы не указаны.</span>}
         </div>
       </div>
-      {card.items.length ? <PurchaseTable items={card.items}/> : <p className="muted">Позиций нет.</p>}
+      {card.items.length ? <PurchaseTable items={card.items} applicationId={app.id} attemptId={pilotAttemptId}
+        exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion}/> : <p className="muted">Позиций нет.</p>}
     </div>
 
     {app.status === 'analyzed' && <AIReportPanel applicationId={app.id}/>}

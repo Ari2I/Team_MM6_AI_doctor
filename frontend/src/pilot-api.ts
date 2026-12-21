@@ -34,3 +34,19 @@ export async function sendPilotEvents(events: PilotEvent[], signal: AbortSignal)
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events }), signal,
   })
 }
+
+export async function submitPilotEvaluation(value: {
+  applicationId: string, attemptId?: string | null, exampleCode: string, exampleVersion: string,
+  pairCode: string, itemId: string, diagnosisId: string, phase: 'shown' | 'after_view',
+  category?: string, rating?: number, aCitationExplicit?: string
+}, signal: AbortSignal): Promise<void> {
+  await fetchApi('/applications/' + encodeURIComponent(value.applicationId) + '/pilot-evaluations', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      attempt_id: value.attemptId, example_code: value.exampleCode, example_version: value.exampleVersion,
+      pair_code: value.pairCode, item_id: value.itemId, diagnosis_id: value.diagnosisId,
+      phase: value.phase, category: value.category, rating: value.rating,
+      a_citation_explicit: value.aCitationExplicit,
+    }), signal,
+  })
+}
