@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +17,13 @@ def test_gigachat_models_probe_when_explicitly_enabled() -> None:
     if bool(credentials) == bool(access_token):
         pytest.skip("Нужно передать ровно один credential или access token в окружении")
 
-    from llm_rag.providers.gigachat import GigaChatProvider
+    ai_source = Path(__file__).parents[1] / "ai" / "src"
+    if str(ai_source) not in sys.path:
+        sys.path.insert(0, str(ai_source))
+    try:
+        from llm_rag.providers.gigachat import GigaChatProvider
+    except ImportError:
+        pytest.fail("AI-пакет или SDK GigaChat недоступны в тестовом окружении.")
 
     try:
         with GigaChatProvider(
