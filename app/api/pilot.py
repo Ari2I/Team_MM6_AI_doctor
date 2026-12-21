@@ -498,6 +498,7 @@ def create_evaluation(
     body: PilotEvaluationCreate,
     session: Annotated[Session, Depends(get_session)],
     user: Annotated[User, Depends(require_pilot_user)],
+    auth_context: Annotated[tuple[object, User, UserSession], Depends(get_current_context)],
 ) -> dict[str, UUID]:
     application = session.scalar(
         select(Application).where(
@@ -542,6 +543,22 @@ def create_evaluation(
         body.example_code != attempt.example_code or body.example_version != attempt.example_version
     ):
         raise pilot_error("invalid_request", 422)
+    if body.phase == "independent":
+        prior = select(PilotEvaluation.id).where(
+            PilotEvaluation.actor_user_id == user.id,
+            PilotEvaluation.item_id == body.item_id,
+            PilotEvaluation.diagnosis_id == body.diagnosis_id,
+            PilotEvaluation.example_code == body.example_code,
+            PilotEvaluation.example_version == body.example_version,
+            PilotEvaluation.phase.in_(("shown", "after_view")),
+        )
+        prior = prior.where(
+            PilotEvaluation.attempt_id == attempt.id
+            if attempt is not None
+            else PilotEvaluation.attempt_id.is_(None)
+        )
+        if session.scalar(prior.limit(1)) is not None:
+            raise pilot_error("invalid_request", 422)
     pair_code = stable_pair_code(
         body.example_code, body.example_version, item.row_number, diagnosis.name
     )
@@ -566,7 +583,7 @@ def create_evaluation(
     evaluation = PilotEvaluation(
         attempt_id=body.attempt_id,
         actor_user_id=user.id,
-        session_id=None,
+        session_id=auth_context[2].id,
         example_code=body.example_code,
         example_version=body.example_version,
         pair_code=pair_code,
