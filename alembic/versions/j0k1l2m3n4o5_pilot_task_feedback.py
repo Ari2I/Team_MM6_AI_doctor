@@ -1,9 +1,9 @@
 """Итоговая обратная связь тестировщика по попытке пилота."""
 
 import sqlalchemy as sa
-from alembic import op
 from sqlalchemy.dialects import postgresql
 
+from alembic import op
 
 revision: str = "j0k1l2m3n4o5"
 down_revision: str = "i9j0k1l2m3n4"

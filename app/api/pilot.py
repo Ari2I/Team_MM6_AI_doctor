@@ -79,7 +79,12 @@ def require_metadata_mode(
         raise HTTPException(status_code=404, detail="Страница не найдена.")
 
 
-def require_pilot_user(user: Annotated[User | None, Depends(application_user)]) -> User:
+def require_pilot_user(
+    user: Annotated[User | None, Depends(application_user)],
+    settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
+) -> User:
+    if settings.mode != "metadata":
+        raise HTTPException(status_code=404, detail="Страница не найдена.")
     if user is None:
         raise HTTPException(status_code=403, detail="Недостаточно прав.")
     return user
@@ -88,7 +93,10 @@ def require_pilot_user(user: Annotated[User | None, Depends(application_user)]) 
 def require_pilot_write(
     session: Annotated[Session, Depends(get_session)],
     user: Annotated[User, Depends(require_pilot_user)],
+    settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
+    if settings.mode != "metadata":
+        raise HTTPException(status_code=404, detail="Страница не найдена.")
     if not has_capability(session, user.id, "test_data:write"):
         raise HTTPException(status_code=403, detail="Недостаточно прав.")
     return user
@@ -97,7 +105,10 @@ def require_pilot_write(
 def require_pilot_export(
     session: Annotated[Session, Depends(get_session)],
     user: Annotated[User, Depends(require_pilot_user)],
+    settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
+    if settings.mode != "metadata":
+        raise HTTPException(status_code=404, detail="Страница не найдена.")
     if not has_capability(session, user.id, "test_data:export"):
         raise HTTPException(status_code=403, detail="Недостаточно прав.")
     return user
@@ -106,7 +117,10 @@ def require_pilot_export(
 def require_pilot_read(
     session: Annotated[Session, Depends(get_session)],
     user: Annotated[User, Depends(require_pilot_user)],
+    settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
+    if settings.mode != "metadata":
+        raise HTTPException(status_code=404, detail="Страница не найдена.")
     if not has_capability(session, user.id, "test_data:read"):
         raise HTTPException(status_code=403, detail="Недостаточно прав.")
     return user
