@@ -78,7 +78,15 @@ def upgrade() -> None:
             for name, description, keys in EVENTS
         ],
     )
+    op.create_foreign_key(
+        "fk_pilot_event_catalog",
+        "pilot_events",
+        "pilot_event_catalog",
+        ["catalog_version", "event_name"],
+        ["catalog_version", "event_name"],
+    )
 
 
 def downgrade() -> None:
+    op.drop_constraint("fk_pilot_event_catalog", "pilot_events", type_="foreignkey")
     op.drop_table("pilot_event_catalog")

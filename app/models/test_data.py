@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -59,6 +60,11 @@ class PilotEvent(Base):
     __tablename__ = "pilot_events"
     __table_args__ = (
         UniqueConstraint("attempt_id", "event_id", name="uq_pilot_events_attempt_event"),
+        ForeignKeyConstraint(
+            ["catalog_version", "event_name"],
+            ["pilot_event_catalog.catalog_version", "pilot_event_catalog.event_name"],
+            name="fk_pilot_event_catalog",
+        ),
         CheckConstraint("char_length(event_name) <= 64", name="ck_pilot_event_name"),
         CheckConstraint("char_length(source) <= 32", name="ck_pilot_event_source"),
         Index("ix_pilot_events_attempt_sequence", "attempt_id", "sequence_no"),

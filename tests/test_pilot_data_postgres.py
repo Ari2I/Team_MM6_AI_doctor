@@ -50,10 +50,16 @@ def test_pilot_migration_creates_tables_indexes_and_constraints(shared_auth_sess
         }
     )
     event_checks = {item["name"] for item in inspector.get_check_constraints("pilot_events")}
+    event_foreign_keys = {
+        item["name"]
+        for item in inspector.get_foreign_keys("pilot_events")
+        if item["name"] is not None
+    }
     capability_checks = {
         item["name"] for item in inspector.get_check_constraints("user_capabilities")
     }
     assert "ck_pilot_event_payload_object" in event_checks
+    assert "fk_pilot_event_catalog" in event_foreign_keys
     assert "ck_user_capability_name" in capability_checks
 
 
