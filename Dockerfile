@@ -38,8 +38,10 @@ RUN apt-get update \
     && apt-get install --no-install-recommends --yes nginx apache2-utils ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /tmp/nginx-client-body /tmp/nginx-proxy /var/cache/nginx /var/log/nginx \
-    && mkdir -p /var/lib/vrach/rag \
-    && chown -R appuser:appuser /etc/nginx /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy /var/lib/vrach/rag
+    && mkdir -p /var/lib/nginx/client_body /var/lib/nginx/fastcgi /var/lib/nginx/proxy \
+        /var/lib/nginx/scgi /var/lib/nginx/uwsgi /var/lib/vrach/rag \
+    && chown -R appuser:appuser /etc/nginx /var/cache/nginx /var/log/nginx /var/lib/nginx \
+        /tmp/nginx-client-body /tmp/nginx-proxy /var/lib/vrach/rag
 COPY ai/src ./ai/src
 COPY --from=frontend-build /frontend/dist /usr/share/nginx/html
 COPY deploy/nginx.conf /etc/nginx/nginx.conf.template
