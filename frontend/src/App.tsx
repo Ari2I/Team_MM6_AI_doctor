@@ -42,6 +42,7 @@ function Workspace() {
   const [pilotEnabled, setPilotEnabled] = useState(false)
   const [pilotParticipation, setPilotParticipation] = useState<boolean | null>(null)
   const [pilotAttemptId, setPilotAttemptId] = useState<string | null>(null)
+  const [pilotNoticeVersion, setPilotNoticeVersion] = useState('pilot-notice.1')
   const [pilotExampleCode, setPilotExampleCode] = useState('unspecified')
   const [pilotExampleVersion, setPilotExampleVersion] = useState('unspecified')
   const pilotSequence = useRef(0)
@@ -51,6 +52,7 @@ function Workspace() {
     const controller = new AbortController()
     pilotConfig(controller.signal).then(config => {
       setPilotEnabled(config.enabled)
+      setPilotNoticeVersion(config.notice_version)
       if (!config.enabled) setPilotParticipation(null)
     }).catch(() => undefined)
     return () => controller.abort()
@@ -83,6 +85,7 @@ function Workspace() {
       setPilotExampleVersion(attempt.example_version)
       pilotSequence.current = 0
       setPilotParticipation(true)
+      pilotEvent('app.notice_seen', { notice_version: pilotNoticeVersion }, attempt.id)
       pilotEvent('app.participation_confirmed', {}, attempt.id)
     } catch {
       setMessage('Не удалось включить сбор данных пилота. Можно продолжить без него.')
