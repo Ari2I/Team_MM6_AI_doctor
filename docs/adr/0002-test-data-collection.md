@@ -109,20 +109,30 @@ callback. Проверка проводилась без чтения `.env` и 
 ## Поток 1. UX-события
 
 Источник — frontend через внутренний API, асинхронно после действия. Разрешённый
-каталог версии `ux.1`:
+каталог версии `ux.1` хранится в `pilot_event_catalog`, дублируется в серверной
+схеме валидации и публикуется frontend через тот же номер версии:
 
 | Имя | Когда | Допустимые поля payload |
 |---|---|---|
-| `app.upload_started` | выбран файл | `client_event_id` |
-| `app.upload_succeeded` | карточка получена | `client_event_id`, `duration_ms` |
-| `app.upload_failed` | безопасная ошибка загрузки | `client_event_id`, `error_code` |
+| `app.file_selected` | выбран файл | — |
+| `app.upload_started` | начата отправка файла | — |
+| `app.upload_succeeded` | карточка получена | `duration_ms` |
+| `app.upload_failed` | безопасная ошибка загрузки | `error_code` |
 | `app.card_opened` | открыта карточка | `application_id` |
 | `app.ai_report_opened` | открыт AI-отчёт | `application_id`, `available` |
-| `app.report_downloaded` | начата выгрузка | `application_id` |
-| `app.review_opened` | открыта форма оценки | `application_id`, `item_check_id` |
-| `app.review_submitted` | оценка отправлена | `application_id`, `item_check_id`, `rating`, `reason_code` |
-| `app.notice_seen` | уведомление показано/подтверждено | `notice_version` |
-| `app.request_failed` | API-запрос завершился ошибкой | `route_name`, `error_code`, `status_class` |
+| `app.review_opened` | открыта пара для просмотра | `item_row`, `pair`, `automatic` |
+| `app.review_submitted` | оценка пары отправлена | `item_check_id`, `rating` |
+| `app.citation_opened` | открыта ссылка на цитату | `pair` |
+| `app.source_clicked` | открыт источник | `pair`, `source`, `copy` |
+| `app.report_requested` | запрошен Excel-отчёт | `application_id` |
+| `app.report_received` | Excel-отчёт получен | `duration_ms` |
+| `app.cancelled` | операция отменена | — |
+| `app.completed` | завершена оценка | `level`, `phase` |
+| `app.retry_started` | начат повтор | `target` |
+| `app.notice_seen` | уведомление показано | `notice_version` |
+| `app.participation_confirmed` | участие подтверждено | — |
+| `app.participation_declined` | участие отклонено | — |
+| `app.request_failed` | API-запрос завершился ошибкой | `error_code`, `route_name`, `status_class` |
 
 `event_name` проверяется по allowlist и длине до 64 байт. `payload` — только
 строгая Pydantic-схема события, максимум 1 KiB JSON и 20 ключей. Строки
@@ -130,8 +140,9 @@ callback. Проверка проводилась без чтения `.env` и 
 регулярный каталог значений. `duration_ms` — целое 0..3_600_000, `rating` —
 1..5. UUID допускаются только в отдельных полях и не заменяют проверку
 владельца. Сырые URL, query string, текст ошибки и названия элементов DOM
-запрещены. Каталог имеет `catalog_version`, публикуется в backend/frontend и
-изменяется добавлением новой версии, без переименования смысла задним числом.
+запрещены. Сервер отклоняет ключ payload, которого нет в строке каталога для
+конкретного имени события. Каталог изменяется добавлением новой версии, без
+переименования смысла задним числом.
 
 ## Поток 2. Трассы пайплайна
 
