@@ -51,6 +51,17 @@ class PilotEvaluationCreate(BaseModel):
     completion_stage: str | None = Field(default=None, max_length=64)
 
 
+class PilotTaskFeedbackCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_id: UUID
+    example_code: str = Field(min_length=1, max_length=128)
+    example_version: str = Field(min_length=1, max_length=64)
+    helped: str | None = Field(default=None, max_length=32)
+    completion_stage: str | None = Field(default=None, max_length=64)
+    rating: int | None = Field(default=None, ge=1, le=5)
+
+
 class PilotConfigView(BaseModel):
     enabled: bool
     catalog_version: str

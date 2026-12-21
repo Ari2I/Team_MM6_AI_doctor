@@ -20,7 +20,13 @@ from app.models.auth import (
 )
 from app.models.enums import ApplicationStatus, DrugCategory, ReviewReason, TrafficLight
 from app.models.reference import ReferenceDiagnosis, ReferenceDrug, ReferenceRule, ReferenceVersion
-from app.models.test_data import PilotAttempt, PilotEvaluation, PilotEvent, PilotPipelineTrace
+from app.models.test_data import (
+    PilotAttempt,
+    PilotEvaluation,
+    PilotEvent,
+    PilotPipelineTrace,
+    PilotTaskFeedback,
+)
 
 __all__ = [
     "AuditEvent",
@@ -50,4 +56,5 @@ __all__ = [
     "PilotEvent",
     "PilotEvaluation",
     "PilotPipelineTrace",
+    "PilotTaskFeedback",
 ]

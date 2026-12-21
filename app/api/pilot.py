@@ -30,6 +30,7 @@ from app.models import (
     PilotEvaluation,
     PilotEvent,
     PilotPipelineTrace,
+    PilotTaskFeedback,
     User,
 )
 from app.schemas.pilot_api import (
@@ -38,6 +39,7 @@ from app.schemas.pilot_api import (
     PilotConfigView,
     PilotEvaluationCreate,
     PilotEventBatch,
+    PilotTaskFeedbackCreate,
 )
 from app.services.audit import write_pilot_admin_event
 from app.services.capabilities import has_capability
@@ -371,6 +373,40 @@ def get_pilot_trace(
         "error_code": row.error_code,
         "created_at": row.created_at,
     }
+
+
+@router.post(
+    "/completions",
+    status_code=201,
+    dependencies=[Depends(require_metadata_mode), Depends(require_pilot_write)],
+)
+def create_task_feedback(
+    body: PilotTaskFeedbackCreate,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+) -> dict[str, UUID]:
+    attempt = session.scalar(
+        select(PilotAttempt).where(
+            PilotAttempt.id == body.attempt_id,
+            PilotAttempt.actor_user_id == user.id,
+        )
+    )
+    if attempt is None:
+        raise HTTPException(status_code=404, detail="Попытка не найдена.")
+    if body.example_code != attempt.example_code or body.example_version != attempt.example_version:
+        raise HTTPException(status_code=422, detail="Версия учебного примера не совпадает.")
+    feedback = PilotTaskFeedback(
+        attempt_id=attempt.id,
+        actor_user_id=user.id,
+        example_code=body.example_code,
+        example_version=body.example_version,
+        helped=body.helped,
+        completion_stage=body.completion_stage,
+        rating=body.rating,
+    )
+    session.add(feedback)
+    session.commit()
+    return {"id": feedback.id}
 
 
 evaluation_router = APIRouter(prefix="/applications", tags=["pilot"])

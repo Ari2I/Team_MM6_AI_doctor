@@ -118,6 +118,26 @@ class PilotPipelineTrace(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class PilotTaskFeedback(Base):
+    __tablename__ = "pilot_task_feedback"
+    __table_args__ = (
+        CheckConstraint(
+            "rating IS NULL OR rating BETWEEN 1 AND 5", name="ck_pilot_feedback_rating"
+        ),
+        Index("ix_pilot_feedback_attempt_created", "attempt_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    attempt_id: Mapped[UUID] = mapped_column(ForeignKey("pilot_attempts.id", ondelete="CASCADE"))
+    actor_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    example_code: Mapped[str] = mapped_column(String(128))
+    example_version: Mapped[str] = mapped_column(String(64))
+    helped: Mapped[str | None] = mapped_column(String(32))
+    completion_stage: Mapped[str | None] = mapped_column(String(64))
+    rating: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class PilotEvaluation(Base):
     __tablename__ = "pilot_evaluations"
     __table_args__ = (

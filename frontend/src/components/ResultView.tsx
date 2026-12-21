@@ -6,6 +6,7 @@ import { PurchaseTable } from './PurchaseTable'
 import { SummaryCard } from './SummaryCard'
 import { AIReportPanel } from './AIReportPanel'
 import { IndependentEvaluationPanel } from './IndependentEvaluationPanel'
+import { PilotCompletionForm } from './PilotCompletionForm'
 import type { PilotEventLogger } from '../pilot-api'
 
 type Props = {
@@ -88,6 +89,9 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
     </div>
 
     {app.status === 'analyzed' && <AIReportPanel applicationId={app.id} onPilotEvent={onPilotEvent}/>}
+    {pilotEnabled && pilotParticipation === true && pilotAttemptId && <PilotCompletionForm
+      attemptId={pilotAttemptId} exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion}
+      onPilotEvent={onPilotEvent}/>}
 
     <details className="card tech">
       <summary>Справочник и версия данных</summary>

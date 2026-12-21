@@ -51,3 +51,16 @@ export async function submitPilotEvaluation(value: {
     }), signal,
   })
 }
+
+export async function submitPilotCompletion(value: {
+  attemptId: string, exampleCode: string, exampleVersion: string,
+  helped?: string, completionStage?: string, rating?: number
+}, signal: AbortSignal): Promise<void> {
+  await fetchApi('/pilot/completions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      attempt_id: value.attemptId, example_code: value.exampleCode, example_version: value.exampleVersion,
+      helped: value.helped, completion_stage: value.completionStage, rating: value.rating,
+    }), signal,
+  })
+}
