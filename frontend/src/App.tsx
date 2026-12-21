@@ -47,6 +47,7 @@ function Workspace() {
   const pilotSequence = useRef(0)
 
   useEffect(() => {
+    if (import.meta.env.VITE_AUTH_MODE !== 'accounts') return
     const controller = new AbortController()
     pilotConfig(controller.signal).then(config => {
       setPilotEnabled(config.enabled)
