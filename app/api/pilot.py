@@ -13,7 +13,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 from starlette.responses import StreamingResponse
@@ -163,22 +163,24 @@ def record_events(
     }
     if len(attempts) != len(attempt_ids):
         raise HTTPException(status_code=404, detail="Попытка не найдена.")
-    inserted = 0
+    keys = [(event.attempt_id, event.event_id) for event in body.events]
+    existing = set(
+        session.execute(
+            select(PilotEvent.attempt_id, PilotEvent.event_id).where(
+                tuple_(PilotEvent.attempt_id, PilotEvent.event_id).in_(keys)
+            )
+        ).all()
+    )
+    seen: set[tuple[UUID, UUID]] = set(existing)
+    new_events = []
     for event in body.events:
-        if session.scalar(
-            select(PilotEvent.id).where(
-                PilotEvent.attempt_id == event.attempt_id,
-                PilotEvent.event_id == event.event_id,
-            )
-        ):
+        key = (event.attempt_id, event.event_id)
+        if key in seen:
             continue
-        session.add(
-            PilotEvent(
-                **event.model_dump(),
-                actor_user_id=user.id,
-            )
-        )
-        inserted += 1
+        seen.add(key)
+        new_events.append(PilotEvent(**event.model_dump(), actor_user_id=user.id))
+    session.add_all(new_events)
+    inserted = len(new_events)
     session.commit()
     return {"accepted": inserted, "duplicates": len(body.events) - inserted}
 
