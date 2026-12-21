@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ItemDetails } from '../contract'
 import { submitPilotEvaluation } from '../pilot-api'
+import type { PilotEventLogger } from '../pilot-api'
 
 type Props = {
   applicationId: string
@@ -8,10 +9,11 @@ type Props = {
   exampleCode?: string
   exampleVersion?: string
   items: ItemDetails[]
+  onPilotEvent?: PilotEventLogger
 }
 
 export function IndependentEvaluationPanel({ applicationId, attemptId, exampleCode = 'unspecified',
-  exampleVersion = 'unspecified', items }: Props) {
+  exampleVersion = 'unspecified', items, onPilotEvent }: Props) {
   const pairs = items.flatMap(item => item.checks
     .filter(check => check.item_id && check.diagnosis_id)
     .map(check => ({ item, check, key: `${check.item_id}:${check.diagnosis_id}` })))
@@ -31,6 +33,7 @@ export function IndependentEvaluationPanel({ applicationId, attemptId, exampleCo
       }, new AbortController().signal)))
       setSaved(new Set(pairs.map(pair => pair.key)))
       setStatus('Независимые оценки сохранены.')
+      onPilotEvent?.('app.completed', { phase: 'independent' })
     } catch {
       setStatus('Не удалось сохранить оценки. Повторите попытку.')
     }

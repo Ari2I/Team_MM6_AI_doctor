@@ -14,6 +14,7 @@ export type PilotEvent = {
   duration_ms?: number
   payload?: Record<string, unknown>
 }
+export type PilotEventLogger = (eventName: string, payload?: Record<string, unknown>) => void
 
 export async function pilotConfig(signal: AbortSignal): Promise<PilotConfig> {
   const response = await fetchApi('/pilot/config', { signal })

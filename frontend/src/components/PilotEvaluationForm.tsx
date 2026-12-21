@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react'
 import { submitPilotEvaluation } from '../pilot-api'
+import type { PilotEventLogger } from '../pilot-api'
 
 type Props = {
   applicationId: string
   attemptId?: string | null
   itemId: string
   diagnosisId: string
+  onPilotEvent?: PilotEventLogger
   exampleCode?: string
   exampleVersion?: string
 }
 
 export function PilotEvaluationForm({ applicationId, attemptId, itemId, diagnosisId,
-  exampleCode = 'unspecified', exampleVersion = 'unspecified' }: Props) {
+  exampleCode = 'unspecified', exampleVersion = 'unspecified', onPilotEvent }: Props) {
   const [category, setCategory] = useState('')
   const [agreement, setAgreement] = useState('')
   const [rating, setRating] = useState('')
@@ -35,6 +37,7 @@ export function PilotEvaluationForm({ applicationId, attemptId, itemId, diagnosi
         aCitationExplicit: agreement || undefined,
       }, new AbortController().signal)
       setStatus('Оценка сохранена.')
+      onPilotEvent?.('app.completed', { item_id: itemId, diagnosis_id: diagnosisId })
     } catch {
       setStatus('Не удалось сохранить оценку. Повторите попытку.')
     }

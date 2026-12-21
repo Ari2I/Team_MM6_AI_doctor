@@ -4,6 +4,7 @@ import type { AIReportCheck, AIReportState, ReportItem, ReportSource, ReportStat
 import { safeSourceURL } from '../ai-report-contract'
 import { CategoryBadge } from './CategoryBadge'
 import '../ai-report.css'
+import type { PilotEventLogger } from '../pilot-api'
 
 const reasonLabels: Record<string, string> = {
   NEEDS_REVIEW: 'Требуется сверка специалистом', NO_EVIDENCE: 'Основание для этой пары не найдено',
@@ -16,15 +17,17 @@ const reasonLabels: Record<string, string> = {
   FORM_MISMATCH: 'Есть расхождение формы или концентрации', MODEL_DISABLED: 'Модельный режим выключен',
 }
 
-function Source({ source, pair }: { source: ReportSource; pair: number }) {
+function Source({ source, pair, onPilotEvent }: { source: ReportSource; pair: number; onPilotEvent?: PilotEventLogger }) {
   const primary = safeSourceURL(source.url)
   const copy = safeSourceURL(source.copy_url)
   return <details className="ai-source" id={`ai-source-${pair}-${source.number}`} open>
     <summary><span>Источник {source.number} · {source.title}</span><small>{source.version} · {source.location}</small></summary>
     <blockquote className="quote">{source.quote}</blockquote>
     <div className="ai-source-links">
-      {primary && <a href={primary} target="_blank" rel="noopener noreferrer">Открыть источник ↗</a>}
-      {copy && copy !== primary && <a href={copy} target="_blank" rel="noopener noreferrer">Копия документа ↗</a>}
+      {primary && <a href={primary} target="_blank" rel="noopener noreferrer"
+        onClick={() => onPilotEvent?.('app.source_clicked', { pair, source: source.number })}>Открыть источник ↗</a>}
+      {copy && copy !== primary && <a href={copy} target="_blank" rel="noopener noreferrer"
+        onClick={() => onPilotEvent?.('app.source_clicked', { pair, source: source.number, copy: true })}>Копия документа ↗</a>}
     </div>
   </details>
 }
@@ -40,8 +43,10 @@ function Statements({ title, values, pair }: { title: string; values: ReportStat
   </li>)}</ul></section>
 }
 
-function Pair({ row, check, first }: { row: ReportItem; check: AIReportCheck; first: boolean }) {
-  return <details className="ai-pair" open={first}>
+function Pair({ row, check, first, onPilotEvent }: { row: ReportItem; check: AIReportCheck; first: boolean; onPilotEvent?: PilotEventLogger }) {
+  return <details className="ai-pair" open={first} onToggle={event => {
+    if (event.currentTarget.open) onPilotEvent?.('app.review_opened', { pair: row.number, automatic: first })
+  }}>
     <summary className="ai-pair-summary">
       <div className="ai-pair-title"><strong>{row.name}</strong><span className="muted">{row.diagnosis} · Строка {check.row_number}</span></div>
       <div className="ai-pair-badges">
@@ -51,7 +56,12 @@ function Pair({ row, check, first }: { row: ReportItem; check: AIReportCheck; fi
         <span className="ai-disclosure"><span className="when-closed">Подробнее ＋</span><span className="when-open">Свернуть −</span></span>
       </div>
     </summary>
-    <div className="ai-pair-body">
+    <div className="ai-pair-body" onClick={event => {
+      const target = event.target as HTMLElement
+      if (target.closest('a[href^="#ai-source-"]')) {
+        onPilotEvent?.('app.citation_opened', { pair: row.number })
+      }
+    }}>
       {check.conflict && <div className="notice error"><strong>Категории расходятся</strong>
         <p>В сохранённом отчёте отмечено расхождение категорий. Специалисту нужно сверить основания.</p>
       </div>}
@@ -81,7 +91,7 @@ function Pair({ row, check, first }: { row: ReportItem; check: AIReportCheck; fi
       </section>}
       <section className="ai-section"><h4>Источники и цитаты</h4>
         {row.sources.length ? <div className="ai-sources">{row.sources.map(source =>
-          <Source key={source.number} source={source} pair={row.number}/>)}</div>
+          <Source key={source.number} source={source} pair={row.number} onPilotEvent={onPilotEvent}/>)}</div>
           : <p className="muted">Подтверждённые цитаты для этой пары отсутствуют.</p>}
       </section>
       {check.reasons.length > 0 && <div className="ai-reasons">{[...new Set(check.reasons)].map(reason =>
@@ -92,7 +102,9 @@ function Pair({ row, check, first }: { row: ReportItem; check: AIReportCheck; fi
 }
 
 // Отображение отделено от загрузки: ошибки отчёта не скрывают карточку/Excel.
-export function AIReportView({ state, onRetry }: { state: AIReportState; onRetry?: () => void }) {
+export function AIReportView({ state, onRetry, onPilotEvent }: {
+  state: AIReportState; onRetry?: () => void; onPilotEvent?: PilotEventLogger
+}) {
   const report = state.kind === 'report' ? state.report : null
   const hasFallback = report?.checks.some(check => check.generation_mode === 'FALLBACK')
   const model = report?.checks.some(check => check.generation_mode === 'MODEL')
@@ -113,7 +125,10 @@ export function AIReportView({ state, onRetry }: { state: AIReportState; onRetry
         <p>Для этой заявки подробный AI-отчёт не сохранён. Карточка и Excel доступны в обычном порядке.</p>
       </div>}
       {state.kind === 'error' && <div className="notice error" role="alert"><strong>Не удалось получить разбор</strong>
-        <p>{state.message}</p>{onRetry && <button type="button" className="button secondary" onClick={onRetry}>Повторить загрузку отчёта</button>}
+        <p>{state.message}</p>{onRetry && <button type="button" className="button secondary" onClick={() => {
+          onPilotEvent?.('app.retry_started', { target: 'ai_report' })
+          onRetry()
+        }}>Повторить загрузку отчёта</button>}
       </div>}
     </div>
     {report && <>
@@ -142,24 +157,27 @@ export function AIReportView({ state, onRetry }: { state: AIReportState; onRetry
   </section>
 }
 
-function AIReportLoader({ applicationId }: { applicationId: string }) {
+function AIReportLoader({ applicationId, onPilotEvent }: { applicationId: string; onPilotEvent?: PilotEventLogger }) {
   const [state, setState] = useState<AIReportState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     setState({ kind: 'loading' })
     loadAIReport(applicationId, controller.signal).then(report => {
-      if (!controller.signal.aborted) setState(report ? { kind: 'report', report } : { kind: 'empty' })
+      if (!controller.signal.aborted) {
+        if (report) onPilotEvent?.('app.ai_report_opened', { application_id: applicationId, available: true })
+        setState(report ? { kind: 'report', report } : { kind: 'empty' })
+      }
     }).catch(error => {
       if (!controller.signal.aborted) setState({ kind: 'error', message: error instanceof Error
         ? error.message : 'Не удалось получить сохранённый разбор.' })
     })
     return () => controller.abort()
   }, [applicationId, attempt])
-  return <AIReportView state={state} onRetry={() => setAttempt(value => value + 1)}/>
+  return <AIReportView state={state} onRetry={() => setAttempt(value => value + 1)} onPilotEvent={onPilotEvent}/>
 }
 
-export function AIReportPanel({ applicationId }: { applicationId: string }) {
+export function AIReportPanel({ applicationId, onPilotEvent }: { applicationId: string; onPilotEvent?: PilotEventLogger }) {
   // При переходе к другой заявке старые тексты не показываются даже на один кадр.
-  return <AIReportLoader key={applicationId} applicationId={applicationId}/>
+  return <AIReportLoader key={applicationId} applicationId={applicationId} onPilotEvent={onPilotEvent}/>
 }

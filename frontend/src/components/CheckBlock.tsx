@@ -4,6 +4,7 @@ import { reviewReasonLabel } from '../contract'
 import { isAiFailure, splitComment } from '../lib/labels'
 import { CategoryBadge } from './CategoryBadge'
 import { PilotEvaluationForm } from './PilotEvaluationForm'
+import type { PilotEventLogger } from '../pilot-api'
 
 // Превращает адреса https://… в тексте в ссылки. Остальные адреса остаются обычным текстом.
 function LinkedText({ text }: { text: string }) {
@@ -25,9 +26,9 @@ export function CheckLine({ check }: { check: CheckDetails }) {
 }
 
 // Полное описание одной проверки: показывается по кнопке «Подробнее».
-export function CheckBlock({ check, applicationId, attemptId, exampleCode, exampleVersion }: {
+export function CheckBlock({ check, applicationId, attemptId, exampleCode, exampleVersion, onPilotEvent }: {
   check: CheckDetails, applicationId?: string, attemptId?: string | null,
-  exampleCode?: string, exampleVersion?: string
+  exampleCode?: string, exampleVersion?: string, onPilotEvent?: PilotEventLogger
 }) {
   const { main, quote } = splitComment(check.comment)
   return <section className="check-block">
@@ -52,6 +53,6 @@ export function CheckBlock({ check, applicationId, attemptId, exampleCode, examp
     {applicationId && check.item_id && check.diagnosis_id &&
       <PilotEvaluationForm applicationId={applicationId} attemptId={attemptId}
         itemId={check.item_id} diagnosisId={check.diagnosis_id}
-        exampleCode={exampleCode} exampleVersion={exampleVersion}/>}
+        exampleCode={exampleCode} exampleVersion={exampleVersion} onPilotEvent={onPilotEvent}/>}
   </section>
 }

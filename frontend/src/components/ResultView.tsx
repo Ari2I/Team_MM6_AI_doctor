@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import type { ApplicationCard } from '../contract'
 import { itemNeedsReview, money } from '../lib/labels'
 import { IssueList } from './Notices'
@@ -5,6 +6,7 @@ import { PurchaseTable } from './PurchaseTable'
 import { SummaryCard } from './SummaryCard'
 import { AIReportPanel } from './AIReportPanel'
 import { IndependentEvaluationPanel } from './IndependentEvaluationPanel'
+import type { PilotEventLogger } from '../pilot-api'
 
 type Props = {
   card: ApplicationCard
@@ -16,16 +18,21 @@ type Props = {
   pilotExampleVersion?: string
   pilotEnabled?: boolean
   pilotParticipation?: boolean | null
+  onPilotEvent?: PilotEventLogger
 }
 
 // Экран результата. Только показ данных: все расчёты уже сделал backend.
 export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
-  pilotExampleCode, pilotExampleVersion, pilotEnabled, pilotParticipation }: Props) {
+  pilotExampleCode, pilotExampleVersion, pilotEnabled, pilotParticipation, onPilotEvent }: Props) {
   const app = card.application
   const total = app.category_shares?.total_amount
   const reviewCount = card.items.filter(itemNeedsReview).length
   const versions = [...new Set(card.items.flatMap(item => item.checks.map(check => check.reference_version)).filter(Boolean))]
   const created = new Date(app.created_at)
+
+  useEffect(() => {
+    onPilotEvent?.('app.card_opened', { application_id: app.id })
+  }, [app.id])
 
   return <section className="result" aria-label="Результат проверки">
     <div className="card result-head">
@@ -56,7 +63,7 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
 
     {pilotEnabled && pilotParticipation === true && <IndependentEvaluationPanel
       applicationId={app.id} attemptId={pilotAttemptId} exampleCode={pilotExampleCode}
-      exampleVersion={pilotExampleVersion} items={card.items}/>}
+      exampleVersion={pilotExampleVersion} items={card.items} onPilotEvent={onPilotEvent}/>}
 
     {app.reference_is_synthetic === true && <div className="notice warn">
       Использован синтетический справочник. Результат требует проверки по рабочим источникам.
@@ -77,10 +84,10 @@ export function ResultView({ card, busy, onDownload, onReset, pilotAttemptId,
         </div>
       </div>
       {card.items.length ? <PurchaseTable items={card.items} applicationId={app.id} attemptId={pilotAttemptId}
-        exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion}/> : <p className="muted">Позиций нет.</p>}
+        exampleCode={pilotExampleCode} exampleVersion={pilotExampleVersion} onPilotEvent={onPilotEvent}/> : <p className="muted">Позиций нет.</p>}
     </div>
 
-    {app.status === 'analyzed' && <AIReportPanel applicationId={app.id}/>}
+    {app.status === 'analyzed' && <AIReportPanel applicationId={app.id} onPilotEvent={onPilotEvent}/>}
 
     <details className="card tech">
       <summary>Справочник и версия данных</summary>

@@ -89,8 +89,12 @@ function Workspace() {
     }
   }
 
-  async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>) {
-    current.current?.abort()
+  async function request(operation: (signal: AbortSignal) => Promise<ApplicationCard | void>,
+    events: { success?: string, failure?: string } = {}) {
+    if (current.current) {
+      current.current.abort()
+      pilotEvent('app.cancelled')
+    }
     const controller = new AbortController()
     current.current = controller
     const signal = import.meta.env.VITE_AUTH_MODE === 'accounts'
@@ -102,15 +106,15 @@ function Workspace() {
     try {
       const data = await operation(signal)
       if (signal.aborted) return
+      if (events.success) pilotEvent(events.success, { duration_ms: Math.round(performance.now() - requestStarted) })
       if (data) {
-        pilotEvent('app.upload_succeeded', { duration_ms: Math.round(performance.now() - requestStarted) })
         if (import.meta.env.VITE_AUTH_MODE === 'accounts') setFile(null)
         setResult(data)
         history.replaceState(null, '', '?application=' + encodeURIComponent(data.application.id))
       }
     } catch (error) {
       if (signal.aborted) return
-      pilotEvent('app.upload_failed', {
+      if (events.failure) pilotEvent(events.failure, {
         error_code: error instanceof RequestError ? error.issues[0]?.code ?? 'request_failed' : 'request_failed',
       })
       setMessage(error instanceof Error ? error.message : 'Не удалось выполнить запрос.')
@@ -157,7 +161,7 @@ function Workspace() {
       }
       pilotEvent('app.upload_started', {}, attemptId ?? undefined)
       return uploadApplication(file, signal, attemptId ?? undefined)
-    })
+    }, { success: 'app.upload_succeeded', failure: 'app.upload_failed' })
   }
 
   // ---- Дальше только то, что видит пользователь. ----
@@ -187,8 +191,13 @@ function Workspace() {
 
       {result && <ResultView key={result.application.id} card={result} busy={busy} pilotAttemptId={pilotAttemptId}
         pilotExampleCode={pilotExampleCode} pilotExampleVersion={pilotExampleVersion}
-        pilotEnabled={pilotEnabled} pilotParticipation={pilotParticipation}
-        onDownload={() => { void request(signal => downloadReport(result.application.id, signal)) }}
+        pilotEnabled={pilotEnabled} pilotParticipation={pilotParticipation} onPilotEvent={pilotEvent}
+        onDownload={() => {
+          pilotEvent('app.report_requested', { application_id: result.application.id })
+          void request(signal => downloadReport(result.application.id, signal), {
+            success: 'app.report_received', failure: 'app.request_failed',
+          })
+        }}
         onReset={() => choose(null)}/>}
     </main>
   </>
