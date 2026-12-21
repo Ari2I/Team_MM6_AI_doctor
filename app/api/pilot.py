@@ -41,6 +41,7 @@ from app.schemas.pilot_api import (
 )
 from app.services.capabilities import has_capability
 from app.services.pilot_data import participant_alias
+from app.services.pilot_export import build_pilot_metrics
 
 router = APIRouter(prefix="/pilot", tags=["pilot"])
 
@@ -230,6 +231,7 @@ def export_pilot_data(
             "schema_version": "pilot-field-dictionary.1",
             "tables": {},
         }
+        export_rows: dict[str, list[dict[str, object]]] = {}
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
             for name, table in (
                 ("attempts", PilotAttempt),
@@ -250,6 +252,7 @@ def export_pilot_data(
                         status_code=413, detail="Размер выгрузки превышает допустимый лимит."
                     )
                 values = [row_data(row) for row in table_rows]
+                export_rows[name] = values
                 summary["tables"][name] = {"rows": len(values)}
                 fields = (
                     list(values[0])
@@ -274,7 +277,18 @@ def export_pilot_data(
                 }
             output.writestr(
                 "summary.json",
-                json.dumps(summary, ensure_ascii=False, indent=2),
+                json.dumps(
+                    summary
+                    | {
+                        "metrics": build_pilot_metrics(
+                            export_rows.get("attempts", []),
+                            export_rows.get("evaluations", []),
+                            export_rows.get("events", []),
+                        )
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
             )
             output.writestr(
                 "field_dictionary.json",
