@@ -112,9 +112,11 @@ def build_pilot_metrics(
         if row.get("category") == displayed.get("shown_category"):
             matches += 1
 
-    repeat_groups: dict[tuple[object, ...], list[object]] = {}
+    attempt_by_id = {row.get("id"): row for row in attempts}
+    shown_by_attempt: dict[tuple[object, ...], object] = {}
     for row in shown:
         key = (
+            row.get("attempt_id"),
             row.get("actor_user_id"),
             row.get("example_code"),
             row.get("example_version"),
@@ -123,8 +125,42 @@ def build_pilot_metrics(
             row.get("ai_revision"),
             row.get("reference_version"),
         )
-        repeat_groups.setdefault(key, []).append(row.get("shown_category"))
-    repeat_comparisons = [values for values in repeat_groups.values() if len(values) > 1]
+        shown_by_attempt.setdefault(key, row.get("shown_category"))
+
+    repeat_groups = 0
+    repeat_consistent = 0
+    repeat_disagreements = 0
+    for key, current_category in shown_by_attempt.items():
+        (
+            attempt_id,
+            actor_id,
+            example_code,
+            example_version,
+            pair_code,
+            backend_revision,
+            ai_revision,
+            reference_version,
+        ) = key
+        current_attempt = attempt_by_id.get(attempt_id)
+        if not current_attempt or current_attempt.get("retry_of") is None:
+            continue
+        previous_key = (
+            current_attempt["retry_of"],
+            actor_id,
+            example_code,
+            example_version,
+            pair_code,
+            backend_revision,
+            ai_revision,
+            reference_version,
+        )
+        if previous_key not in shown_by_attempt:
+            continue
+        repeat_groups += 1
+        if current_category == shown_by_attempt[previous_key]:
+            repeat_consistent += 1
+        else:
+            repeat_disagreements += 1
 
     retry_outcomes = {row.get("id"): row.get("outcome") for row in attempts}
     repeat_total = 0
@@ -170,9 +206,9 @@ def build_pilot_metrics(
                 "comparable_pairs": len(comparable),
             },
             "repeat_comparisons": {
-                "groups": len(repeat_comparisons),
-                "consistent": sum(len(set(values)) == 1 for values in repeat_comparisons),
-                "disagreements": sum(len(set(values)) > 1 for values in repeat_comparisons),
+                "groups": repeat_groups,
+                "consistent": repeat_consistent,
+                "disagreements": repeat_disagreements,
             },
         },
         "category_a_citation": {

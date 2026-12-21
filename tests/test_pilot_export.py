@@ -86,7 +86,11 @@ def test_pilot_metrics_cover_comparison_retries_and_completion() -> None:
 
 def test_pilot_metrics_count_repeat_category_disagreement() -> None:
     metrics = build_pilot_metrics(
-        [],
+        [
+            {"id": "a1", "retry_of": None, "outcome": "analyzed"},
+            {"id": "a2", "retry_of": "a1", "outcome": "analyzed"},
+            {"id": "a3", "retry_of": None, "outcome": "analyzed"},
+        ],
         [
             {
                 "actor_user_id": "u1",
@@ -108,6 +112,42 @@ def test_pilot_metrics_count_repeat_category_disagreement() -> None:
                 "pair_code": "p1",
                 "phase": "shown",
                 "shown_category": "Б",
+                "backend_revision": "b",
+                "ai_revision": "i",
+                "reference_version": "r",
+            },
+            {
+                "actor_user_id": "u1",
+                "attempt_id": "a1",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "shown",
+                "shown_category": "А",
+                "backend_revision": "b",
+                "ai_revision": "i",
+                "reference_version": "r",
+            },
+            {
+                "actor_user_id": "u1",
+                "attempt_id": "a1",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "shown",
+                "shown_category": "Б",
+                "backend_revision": "b",
+                "ai_revision": "i",
+                "reference_version": "r",
+            },
+            {
+                "actor_user_id": "u1",
+                "attempt_id": "a3",
+                "example_code": "e1",
+                "example_version": "1",
+                "pair_code": "p1",
+                "phase": "shown",
+                "shown_category": "В",
                 "backend_revision": "b",
                 "ai_revision": "i",
                 "reference_version": "r",
