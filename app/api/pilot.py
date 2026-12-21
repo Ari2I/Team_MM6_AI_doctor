@@ -54,6 +54,10 @@ from app.services.pilot_retention import purge_expired, retention_cutoff, retent
 router = APIRouter(prefix="/pilot", tags=["pilot"])
 
 
+def pilot_error(code: str, status_code: int) -> HTTPException:
+    return HTTPException(status_code=status_code, headers={"X-Pilot-Error": code})
+
+
 @router.get("/config", response_model=PilotConfigView)
 def pilot_config(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
@@ -79,7 +83,7 @@ def require_metadata_mode(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> None:
     if settings.mode != "metadata":
-        raise HTTPException(status_code=404, detail="Страница не найдена.")
+        raise pilot_error("collection_disabled", 404)
 
 
 def require_pilot_user(
@@ -87,9 +91,9 @@ def require_pilot_user(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
     if settings.mode != "metadata":
-        raise HTTPException(status_code=404, detail="Страница не найдена.")
+        raise pilot_error("collection_disabled", 404)
     if user is None:
-        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+        raise pilot_error("forbidden", 403)
     return user
 
 
@@ -99,9 +103,9 @@ def require_pilot_write(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
     if settings.mode != "metadata":
-        raise HTTPException(status_code=404, detail="Страница не найдена.")
+        raise pilot_error("collection_disabled", 404)
     if not has_capability(session, user.id, "test_data:write"):
-        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+        raise pilot_error("forbidden", 403)
     return user
 
 
@@ -111,9 +115,9 @@ def require_pilot_export(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
     if settings.mode != "metadata":
-        raise HTTPException(status_code=404, detail="Страница не найдена.")
+        raise pilot_error("collection_disabled", 404)
     if not has_capability(session, user.id, "test_data:export"):
-        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+        raise pilot_error("forbidden", 403)
     return user
 
 
@@ -123,9 +127,9 @@ def require_pilot_read(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
     if settings.mode != "metadata":
-        raise HTTPException(status_code=404, detail="Страница не найдена.")
+        raise pilot_error("collection_disabled", 404)
     if not has_capability(session, user.id, "test_data:read"):
-        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+        raise pilot_error("forbidden", 403)
     return user
 
 
@@ -135,9 +139,9 @@ def require_pilot_purge(
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
 ) -> User:
     if settings.mode != "metadata":
-        raise HTTPException(status_code=404, detail="Страница не найдена.")
+        raise pilot_error("collection_disabled", 404)
     if not has_capability(session, user.id, "test_data:purge"):
-        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+        raise pilot_error("forbidden", 403)
     return user
 
 
@@ -162,7 +166,7 @@ def create_attempt(
             )
         )
         if previous is None:
-            raise HTTPException(status_code=404, detail="Попытка не найдена.")
+            raise pilot_error("not_found", 404)
     attempt = PilotAttempt(
         pilot_id=body.pilot_id,
         participant_alias=participant_alias(str(user.id), settings),
@@ -198,7 +202,7 @@ def record_events(
         )
     }
     if len(attempts) != len(attempt_ids):
-        raise HTTPException(status_code=404, detail="Попытка не найдена.")
+        raise pilot_error("not_found", 404)
     try:
         get_pilot_event_queue().enqueue(
             EventBatch(
@@ -207,9 +211,7 @@ def record_events(
             )
         )
     except Full:
-        raise HTTPException(
-            status_code=503, detail="Сбор событий временно перегружен. Повторите попытку позже."
-        ) from None
+        raise pilot_error("collection_overloaded", 503) from None
     return {"accepted": len(body.events), "duplicates": 0}
 
 
@@ -230,9 +232,9 @@ def export_pilot_data(
 ) -> StreamingResponse:
     now = datetime.now(UTC)
     if from_time is None or to_time is None or to_time < from_time:
-        raise HTTPException(status_code=422, detail="Нужно указать корректный период.")
+        raise pilot_error("invalid_request", 422)
     if to_time > now or to_time - from_time > timedelta(days=31):
-        raise HTTPException(status_code=422, detail="Период экспорта слишком большой.")
+        raise pilot_error("invalid_request", 422)
 
     def row_data(row: object) -> dict[str, object]:
         values: dict[str, object] = {}
@@ -278,9 +280,7 @@ def export_pilot_data(
                 ).all()
                 total += len(table_rows)
                 if total > limit:
-                    raise HTTPException(
-                        status_code=413, detail="Размер выгрузки превышает допустимый лимит."
-                    )
+                    raise pilot_error("export_too_large", 413)
                 values = [row_data(row) for row in table_rows]
                 export_rows[name] = values
                 summary["tables"][name] = {"rows": len(values)}
@@ -340,7 +340,7 @@ def export_pilot_data(
         .limit(limit + 1)
     ).all()
     if len(rows) > limit:
-        raise HTTPException(status_code=413, detail="Размер выгрузки превышает допустимый лимит.")
+        raise pilot_error("export_too_large", 413)
 
     values = [row_data(row) for row in rows]
     if format == "jsonl":
@@ -383,7 +383,7 @@ def get_pilot_trace(
         .where(PilotPipelineTrace.trace_id == trace_id, PilotAttempt.actor_user_id == user.id)
     )
     if row is None:
-        raise HTTPException(status_code=404, detail="Трасса не найдена.")
+        raise pilot_error("not_found", 404)
     return {
         "trace_id": row.trace_id,
         "attempt_id": row.attempt_id,
@@ -417,9 +417,9 @@ def create_task_feedback(
         )
     )
     if attempt is None:
-        raise HTTPException(status_code=404, detail="Попытка не найдена.")
+        raise pilot_error("not_found", 404)
     if body.example_code != attempt.example_code or body.example_version != attempt.example_version:
-        raise HTTPException(status_code=422, detail="Версия учебного примера не совпадает.")
+        raise pilot_error("invalid_request", 422)
     feedback = PilotTaskFeedback(
         attempt_id=attempt.id,
         actor_user_id=user.id,
@@ -479,7 +479,7 @@ def create_evaluation(
         )
     )
     if application is None:
-        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+        raise pilot_error("not_found", 404)
     attempt = None
     if body.attempt_id is not None:
         attempt = session.scalar(
@@ -490,7 +490,7 @@ def create_evaluation(
             )
         )
         if attempt is None:
-            raise HTTPException(status_code=404, detail="Попытка не найдена.")
+            raise pilot_error("not_found", 404)
     item = session.scalar(
         select(ApplicationItem).where(
             ApplicationItem.id == body.item_id,
@@ -510,11 +510,11 @@ def create_evaluation(
         )
     )
     if item is None or diagnosis is None or check is None:
-        raise HTTPException(status_code=404, detail="Пара заявки не найдена.")
+        raise pilot_error("not_found", 404)
     if attempt is not None and (
         body.example_code != attempt.example_code or body.example_version != attempt.example_version
     ):
-        raise HTTPException(status_code=422, detail="Версия учебного примера не совпадает.")
+        raise pilot_error("invalid_request", 422)
     pair_code = stable_pair_code(
         body.example_code, body.example_version, item.row_number, diagnosis.name
     )
@@ -523,7 +523,7 @@ def create_evaluation(
     if body.phase in {"shown", "after_view"}:
         report = session.get(ApplicationAIResult, application_id)
         if report is None:
-            raise HTTPException(status_code=409, detail="Результат для оценки недоступен.")
+            raise pilot_error("report_not_ready", 409)
         fingerprint = sha256(
             f"{report.saved_at.isoformat()}:{report.backend_revision}:{report.ai_revision}".encode()
         ).hexdigest()

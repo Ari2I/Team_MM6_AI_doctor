@@ -20,6 +20,7 @@ def test_pilot_is_disabled_by_default() -> None:
     assert config.status_code == 200
     assert config.json()["enabled"] is False
     assert attempt.status_code == 404
+    assert attempt.json()["errors"][0]["code"] == "collection_disabled"
 
 
 def test_metadata_pilot_requires_authenticated_user_and_capability() -> None:
@@ -32,4 +33,4 @@ def test_metadata_pilot_requires_authenticated_user_and_capability() -> None:
     with TestClient(application) as client:
         response = client.post("/pilot/events", json={"events": []})
     assert response.status_code == 403
-    assert response.json()["errors"][0]["code"] == "http_error"
+    assert response.json()["errors"][0]["code"] == "forbidden"
