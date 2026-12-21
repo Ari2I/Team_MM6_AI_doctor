@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { submitPilotEvaluation } from '../pilot-api'
 
 type Props = {
@@ -16,6 +16,13 @@ export function PilotEvaluationForm({ applicationId, attemptId, itemId, diagnosi
   const [agreement, setAgreement] = useState('')
   const [rating, setRating] = useState('')
   const [status, setStatus] = useState('')
+
+  useEffect(() => {
+    void submitPilotEvaluation({
+      applicationId, attemptId, exampleCode, exampleVersion,
+      pairCode: `${itemId}:${diagnosisId}`, itemId, diagnosisId, phase: 'shown',
+    }, new AbortController().signal).catch(() => undefined)
+  }, [applicationId, attemptId, exampleCode, exampleVersion, itemId, diagnosisId])
 
   async function submit() {
     if (!category) return
