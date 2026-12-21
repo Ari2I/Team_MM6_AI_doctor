@@ -1,5 +1,6 @@
 """Контракты API метаданных пилота."""
 
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -60,6 +61,13 @@ class PilotTaskFeedbackCreate(BaseModel):
     helped: str | None = Field(default=None, max_length=32)
     completion_stage: str | None = Field(default=None, max_length=64)
     rating: int | None = Field(default=None, ge=1, le=5)
+
+
+class PilotPurgeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True
+    before: datetime | None = None
 
 
 class PilotConfigView(BaseModel):

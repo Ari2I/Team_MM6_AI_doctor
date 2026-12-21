@@ -40,6 +40,7 @@ from app.schemas.pilot_api import (
     PilotConfigView,
     PilotEvaluationCreate,
     PilotEventBatch,
+    PilotPurgeRequest,
     PilotTaskFeedbackCreate,
 )
 from app.services.audit import write_pilot_admin_event
@@ -47,6 +48,7 @@ from app.services.capabilities import has_capability
 from app.services.pilot_data import participant_alias, stable_pair_code
 from app.services.pilot_event_queue import EventBatch, get_pilot_event_queue
 from app.services.pilot_export import build_pilot_metrics
+from app.services.pilot_retention import purge_expired, retention_cutoff, retention_dry_run
 
 router = APIRouter(prefix="/pilot", tags=["pilot"])
 
@@ -122,6 +124,18 @@ def require_pilot_read(
     if settings.mode != "metadata":
         raise HTTPException(status_code=404, detail="Страница не найдена.")
     if not has_capability(session, user.id, "test_data:read"):
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    return user
+
+
+def require_pilot_purge(
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+    settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
+) -> User:
+    if settings.mode != "metadata":
+        raise HTTPException(status_code=404, detail="Страница не найдена.")
+    if not has_capability(session, user.id, "test_data:purge"):
         raise HTTPException(status_code=403, detail="Недостаточно прав.")
     return user
 
@@ -415,6 +429,30 @@ def create_task_feedback(
     session.add(feedback)
     session.commit()
     return {"id": feedback.id}
+
+
+test_data_router = APIRouter(prefix="/test-data", tags=["pilot"])
+
+
+@test_data_router.post(
+    "/purge",
+    response_model=dict[str, object],
+    dependencies=[Depends(require_pilot_purge)],
+)
+def purge_pilot_data(
+    body: PilotPurgeRequest,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+    settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
+) -> dict[str, object]:
+    cutoff = body.before or retention_cutoff(settings.retention_days)
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=UTC)
+    counts = retention_dry_run(session, cutoff) if body.dry_run else purge_expired(session, cutoff)
+    if not body.dry_run:
+        write_pilot_admin_event(session, "test_data.purged", actor_user_id=user.id)
+        session.commit()
+    return {"dry_run": body.dry_run, "before": cutoff, "counts": counts}
 
 
 evaluation_router = APIRouter(prefix="/applications", tags=["pilot"])
