@@ -1,6 +1,7 @@
 """Публичный фасад получает каталог, редакцию и эмбеддинги без переключателей."""
 import json
 
+import httpx
 import pytest
 
 from llm_rag.integration import analyze_request, IntegrationOptions
@@ -18,6 +19,57 @@ class OfficialClient(FakeClient):
         response = complete(None, None)
         response["evidence"][0]["fragment_id"] = payload["fragments"][0]["fragment_id"]
         return response
+
+
+def test_official_sources_fall_back_to_verified_cache_when_api_is_unavailable(
+    monkeypatch, tmp_path
+):
+    from llm_rag.ml2 import official
+    from llm_rag.ml2.clinicalrecs import CachedRecommendation, CatalogCandidate
+
+    candidate = CatalogCandidate(
+        title="Кэшированная КР",
+        edition_id="7_2",
+        published_at="2026-01-01",
+        population="Взрослые",
+        icd10=("J45",),
+        page_url="https://xn--80ahcaaarabfanddhyjjq1br6ji.xn--p1ai/kr/test-7",
+        primary_url="https://cr.minzdrav.gov.ru/preview-cr/7_2",
+    )
+    cached = CachedRecommendation(
+        recommendation=official.ClinicalRecommendation(
+            page_url=candidate.page_url,
+            title=candidate.title,
+            edition_id=candidate.edition_id,
+            year="2026",
+            population=candidate.population,
+            icd10=("J45",),
+            status="действует",
+            application_status="Применяется",
+            source_label="Рубрикатор Минздрава России",
+            primary_url=candidate.primary_url,
+            segments=(official.TreatmentSegment("лечение", "Кэшированный фрагмент"),),
+            retrieved_at="2026-01-01T00:00:00+00:00",
+        ),
+        cache_state="FRESH_CACHE",
+        checked_at="2026-01-01T00:00:00+00:00",
+    )
+    failure = httpx.ConnectError("source unavailable")
+    monkeypatch.setattr(official, "_get", lambda *args, **kwargs: (_ for _ in ()).throw(failure))
+    monkeypatch.setattr(
+        official,
+        "recommendations_for_diagnosis",
+        lambda *args, **kwargs: (candidate,),
+    )
+    monkeypatch.setattr(
+        official,
+        "fetch_recommendation",
+        lambda *args, **kwargs: cached,
+    )
+
+    sources = official.ClinicalSources(cache_dir=tmp_path)
+    assert list(sources.candidates("J45.9", "Взрослые")) == [candidate]
+    assert sources.load(candidate) is cached
 
 
 @pytest.mark.parametrize(

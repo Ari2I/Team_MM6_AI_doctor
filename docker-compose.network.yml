@@ -7,6 +7,7 @@ services:
       AI_MODE: ${AI_MODE:-template}
       AI_BACKEND_REVISION: ${AI_BACKEND_REVISION:?Укажите SHA backend сборки}
       AI_LIBRARY_REVISION: ${AI_LIBRARY_REVISION:?Укажите SHA AI-библиотеки}
+      AI_CLINICAL_CACHE_DIR: ${AI_CLINICAL_CACHE_DIR:-/var/lib/vrach/rag/cache/clinicalrecs}
       GIGACHAT_SCOPE: ${GIGACHAT_SCOPE:?Укажите подтвержденный scope ключа}
       RAG_DATA_DIR: /var/lib/vrach/rag
     volumes:

@@ -141,8 +141,13 @@ def prepare_resources(request, verify_ssl_certs, options, start):
         except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
             return IntegrationResources(verify_ssl_certs=verify_ssl_certs)
     else:
+        clinical_cache = settings.get("AI_CLINICAL_CACHE_DIR") or str(data / "cache/clinicalrecs")
         snapshot, issues, titles = _clinical(
-            request, registry, ClinicalSources(deadline), deadline, links,
+            request,
+            registry,
+            ClinicalSources(deadline, cache_dir=Path(clinical_cache)),
+            deadline,
+            links,
             diagnosis_aliases=policy.diagnosis_aliases,
         )
     policy = NetworkPolicy(
