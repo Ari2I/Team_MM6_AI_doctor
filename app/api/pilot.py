@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 from starlette.responses import StreamingResponse
 
-from app.api.auth import application_user
+from app.api.auth import application_user, get_current_context
 from app.config import PilotDataSettings, get_test_data_settings
 from app.models import (
     Application,
@@ -33,6 +33,7 @@ from app.models import (
     PilotPipelineTrace,
     PilotTaskFeedback,
     User,
+    UserSession,
 )
 from app.schemas.pilot_api import (
     PilotAttemptCreate,
@@ -151,6 +152,7 @@ def create_attempt(
     session: Annotated[Session, Depends(get_session)],
     user: Annotated[User, Depends(require_pilot_user)],
     settings: Annotated[PilotDataSettings, Depends(get_test_data_settings)],
+    auth_context: Annotated[tuple[object, User, UserSession], Depends(get_current_context)],
 ) -> PilotAttempt:
     if body.retry_of is not None:
         previous = session.scalar(
@@ -164,6 +166,7 @@ def create_attempt(
     attempt = PilotAttempt(
         pilot_id=body.pilot_id,
         participant_alias=participant_alias(str(user.id), settings),
+        session_id=auth_context[2].id,
         actor_user_id=user.id,
         example_code=body.example_code,
         example_version=body.example_version,
