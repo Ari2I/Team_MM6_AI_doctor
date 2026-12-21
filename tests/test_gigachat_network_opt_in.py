@@ -14,6 +14,7 @@ def test_gigachat_models_probe_when_explicitly_enabled() -> None:
         pytest.skip("Внешний GigaChat-тест включается только RUN_GIGACHAT_NETWORK_TESTS=1")
     credentials = os.environ.get("GIGACHAT_CREDENTIALS")
     access_token = os.environ.get("GIGACHAT_ACCESS_TOKEN")
+    ca_bundle = os.environ.get("GIGACHAT_CA_BUNDLE_FILE") or os.environ.get("GIGACHAT_CA_BUNDLE")
     if bool(credentials) == bool(access_token):
         pytest.skip("Нужно передать ровно один credential или access token в окружении")
 
@@ -33,7 +34,7 @@ def test_gigachat_models_probe_when_explicitly_enabled() -> None:
             scope=os.environ.get("GIGACHAT_SCOPE", "GIGACHAT_API_B2B"),
             model=os.environ.get("GIGACHAT_MODEL", "GigaChat-2"),
             timeout=20,
-            ca_bundle=os.environ.get("GIGACHAT_CA_BUNDLE_FILE") or None,
+            ca_bundle=ca_bundle,
             verify_ssl_certs=True,
         ) as provider:
             models = provider._client.get_models()
