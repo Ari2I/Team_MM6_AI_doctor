@@ -42,6 +42,7 @@ Render обычно передаёт web-сервису `PORT`. В образе 
 - `GIGACHAT_CA_BUNDLE_FILE` — путь к Secret File с CA bundle, например `/etc/ssl/certs/gigachat-ca.pem`.
 - `BOOTSTRAP_DEMO_REFERENCE` — `false` для сетевого режима. Сетевой фасад использует источники Минздрава и не подменяется демонстрационным backend-справочником.
 - `DB_WAIT_TIMEOUT_SECONDS` — `60`.
+- `API_STARTUP_TIMEOUT_SECONDS` — `60`, время ожидания готовности uvicorn до запуска nginx.
 
 Не задавайте `WEB_USER`, `WEB_PASSWORD`, `ALLOW_NO_AUTH` или значения секретов `GIGACHAT_*` через обычный текстовый файл или Git. Секреты вводите в защищённых полях Render. `PORT` Render задаёт автоматически.
 

@@ -65,6 +65,37 @@ nginx -t -c /etc/nginx/nginx.conf >/dev/null
 
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 &
 api_pid=$!
+
+startup_timeout="${API_STARTUP_TIMEOUT_SECONDS:-60}"
+case "$startup_timeout" in
+    ''|*[!0-9]*)
+        echo 'API_STARTUP_TIMEOUT_SECONDS должен быть целым числом секунд.' >&2
+        kill "$api_pid" 2>/dev/null || true
+        wait "$api_pid" 2>/dev/null || true
+        exit 1
+        ;;
+esac
+startup_deadline=$(( $(date +%s) + startup_timeout ))
+while kill -0 "$api_pid" 2>/dev/null; do
+    if python -c 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8000/health", timeout=2)' >/dev/null 2>&1; then
+        break
+    fi
+    if [ "$(date +%s)" -ge "$startup_deadline" ]; then
+        echo 'API не запустился за заданное время.' >&2
+        kill "$api_pid" 2>/dev/null || true
+        wait "$api_pid" 2>/dev/null || true
+        exit 1
+    fi
+    sleep 1
+done
+
+if ! kill -0 "$api_pid" 2>/dev/null; then
+    api_status=0
+    wait "$api_pid" 2>/dev/null || api_status=$?
+    echo "uvicorn завершился до запуска nginx с кодом $api_status." >&2
+    exit "$api_status"
+fi
+
 nginx -g 'daemon off;' -c /etc/nginx/nginx.conf &
 nginx_pid=$!
 
