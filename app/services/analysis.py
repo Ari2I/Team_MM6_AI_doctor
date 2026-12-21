@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select
@@ -115,6 +116,7 @@ def analyze_application(
     if application is None:
         raise AnalysisError("Заявка не найдена.")
     settings: AISettings | None = None
+    snapshot: ReferenceSnapshot | None = None
     previous_run_id: UUID | None = None
     lock_acquired = False
     try:
@@ -122,6 +124,21 @@ def analyze_application(
         ai_adapter = AIAdapter() if settings.use_backend_reference else None
         if ai_adapter is not None:
             settings = ai_adapter.settings
+
+        def write_trace(**values: object) -> None:
+            if pilot_attempt_id is None:
+                return
+            record_pipeline_trace(
+                session,
+                attempt_id=pilot_attempt_id,
+                application_id=application.id,
+                analysis_run_id=application.analysis_run_id,
+                backend_revision=settings.backend_revision or None,
+                ai_revision=settings.library_revision or None,
+                reference_version=snapshot.reference_version if snapshot else None,
+                **values,
+            )
+
         # Как в save_ai_result: сначала заявка, затем её снимок. Блокировка
         # удерживается до общего commit карточки и AI-отчёта.
         locked = session.execute(
@@ -136,14 +153,7 @@ def analyze_application(
         lock_acquired = True
         application.analysis_run_id = uuid4()
         if pilot_attempt_id is not None:
-            record_pipeline_trace(
-                session,
-                attempt_id=pilot_attempt_id,
-                application_id=application.id,
-                analysis_run_id=application.analysis_run_id,
-                stage="classify",
-                status="started",
-            )
+            write_trace(stage="classify", status="started")
         snapshot = _load_snapshot(session) if settings.use_backend_reference else None
         items = list(application.items)
         archive_ai_result(session, session.get(ApplicationAIResult, application.id))
@@ -162,14 +172,8 @@ def analyze_application(
         if settings.mode == "network":
             request_field_names: list[str] = []
             if pilot_attempt_id is not None:
-                record_pipeline_trace(
-                    session,
-                    attempt_id=pilot_attempt_id,
-                    application_id=application.id,
-                    analysis_run_id=application.analysis_run_id,
-                    stage="ai_dispatch",
-                    status="started",
-                    sent_field_names=request_field_names,
+                write_trace(
+                    stage="ai_dispatch", status="started", sent_field_names=request_field_names
                 )
             for item in items:
                 if snapshot is not None:
@@ -184,60 +188,43 @@ def analyze_application(
                     item.match_confidence = None
                     item.match_note = None
             session.flush()
+            network_started = monotonic()
             network = analyze_network_application(session, application, settings, snapshot)
+            network_duration_ms = round((monotonic() - network_started) * 1000)
             if network is not None:
                 request_field_names = network.diagnostics.get("request_field_names", [])
             if pilot_attempt_id is not None:
-                record_pipeline_trace(
-                    session,
-                    attempt_id=pilot_attempt_id,
-                    application_id=application.id,
-                    analysis_run_id=application.analysis_run_id,
+                write_trace(
                     stage="ai_response",
                     status="completed" if network is not None else "fallback",
+                    duration_ms=network_duration_ms,
                     sent_field_names=request_field_names,
                 )
                 if network is not None:
                     diagnostics = network.diagnostics
                     retrieval_method = diagnostics.get("retrieval_method")
-                    record_pipeline_trace(
-                        session,
-                        attempt_id=pilot_attempt_id,
-                        application_id=application.id,
-                        analysis_run_id=application.analysis_run_id,
+                    write_trace(
                         stage="search_kr",
                         status="completed",
                         source=retrieval_method or "unknown",
                         sent_field_names=request_field_names,
                     )
                     if retrieval_method == "vector":
-                        record_pipeline_trace(
-                            session,
-                            attempt_id=pilot_attempt_id,
-                            application_id=application.id,
-                            analysis_run_id=application.analysis_run_id,
+                        write_trace(
                             stage="embeddings",
                             status="completed",
                             source=str(diagnostics.get("embedding_model") or "unknown"),
                             sent_field_names=request_field_names,
                         )
                     if diagnostics.get("provider_calls", 0):
-                        record_pipeline_trace(
-                            session,
-                            attempt_id=pilot_attempt_id,
-                            application_id=application.id,
-                            analysis_run_id=application.analysis_run_id,
+                        write_trace(
                             stage="model_call",
                             status="completed",
                             source="GigaChat",
                             token_count=diagnostics.get("token_count"),
                             sent_field_names=request_field_names,
                         )
-                    record_pipeline_trace(
-                        session,
-                        attempt_id=pilot_attempt_id,
-                        application_id=application.id,
-                        analysis_run_id=application.analysis_run_id,
+                    write_trace(
                         stage="check_evidence",
                         status="completed",
                         sent_field_names=request_field_names,
@@ -315,14 +302,7 @@ def analyze_application(
 
         session.flush()
         if pilot_attempt_id is not None:
-            record_pipeline_trace(
-                session,
-                attempt_id=pilot_attempt_id,
-                application_id=application.id,
-                analysis_run_id=application.analysis_run_id,
-                stage="persist_result",
-                status="completed",
-            )
+            write_trace(stage="persist_result", status="completed")
         shares = category_shares(item_best)
         has_review = any(check.needs_review for check in all_checks)
         decision = compute_traffic_light(shares, has_review)
@@ -348,14 +328,7 @@ def analyze_application(
             )
         application.status = ApplicationStatus.ANALYZED
         if pilot_attempt_id is not None:
-            record_pipeline_trace(
-                session,
-                attempt_id=pilot_attempt_id,
-                application_id=application.id,
-                analysis_run_id=application.analysis_run_id,
-                stage="complete",
-                status="completed",
-            )
+            write_trace(stage="complete", status="completed")
         session.commit()
         return application
     except Exception:

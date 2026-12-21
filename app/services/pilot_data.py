@@ -175,7 +175,11 @@ def record_pipeline_trace(
     application_id: UUID | None = None,
     analysis_run_id: UUID | None = None,
     error_code: str | None = None,
+    backend_revision: str | None = None,
+    ai_revision: str | None = None,
+    reference_version: str | None = None,
     source: str | None = None,
+    duration_ms: int | None = None,
     token_count: int | None = None,
     sent_field_names: list[str] | None = None,
 ) -> None:
@@ -189,6 +193,14 @@ def record_pipeline_trace(
         raise ValueError("Список внешних полей трассы превышает допустимый лимит.")
     if source is not None and len(source) > 128:
         raise ValueError("Источник трассы превышает допустимый лимит.")
+    if backend_revision is not None and len(backend_revision) > 40:
+        raise ValueError("Версия backend превышает допустимый лимит.")
+    if ai_revision is not None and len(ai_revision) > 40:
+        raise ValueError("Версия AI превышает допустимый лимит.")
+    if reference_version is not None and len(reference_version) > 128:
+        raise ValueError("Версия справочника превышает допустимый лимит.")
+    if duration_ms is not None and not 0 <= duration_ms <= 3_600_000:
+        raise ValueError("Длительность трассы превышает допустимый лимит.")
     if token_count is not None and not 0 <= token_count <= 10_000_000:
         raise ValueError("Число токенов трассы превышает допустимый лимит.")
     session.add(
@@ -201,6 +213,10 @@ def record_pipeline_trace(
             status=status,
             error_code=error_code,
             source=source,
+            backend_revision=backend_revision,
+            ai_revision=ai_revision,
+            reference_version=reference_version,
+            duration_ms=duration_ms,
             token_count=token_count,
             sent_field_names=fields,
         )

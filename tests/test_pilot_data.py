@@ -109,11 +109,19 @@ def test_pipeline_trace_preserves_safe_observability_fields() -> None:
         stage="model_call",
         status="completed",
         source="GigaChat",
+        backend_revision="a" * 40,
+        ai_revision="b" * 40,
+        reference_version="grls:2026",
+        duration_ms=150,
         token_count=42,
         sent_field_names=["schema_version", "items[].inn"],
     )
     assert session.value is not None
     assert session.value.source == "GigaChat"
+    assert session.value.backend_revision == "a" * 40
+    assert session.value.ai_revision == "b" * 40
+    assert session.value.reference_version == "grls:2026"
+    assert session.value.duration_ms == 150
     assert session.value.token_count == 42
     assert session.value.sent_field_names == ["schema_version", "items[].inn"]
 
