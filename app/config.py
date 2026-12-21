@@ -1,19 +1,131 @@
 """Загрузка настроек PostgreSQL из переменных окружения и файла .env."""
 
+import sys
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
+_ENV_FILE = () if "pytest" in sys.modules else ".env"
+
 DISCLAIMER = "Результат анализа носит рекомендательный характер и требует проверки человеком."
+
+
+class AuthSettings(BaseSettings):
+    """Настройки локальных аккаунтов из окружения процесса."""
+
+    model_config = SettingsConfigDict(env_prefix="AUTH_", extra="ignore", hide_input_in_errors=True)
+
+    mode: Literal["basic", "accounts"] = "basic"
+    hashing_profile: Literal["runtime", "test"] = "runtime"
+    argon2_memory_kib: int = Field(default=19456, ge=19456)
+    argon2_time_cost: int = Field(default=2, ge=2)
+    argon2_parallelism: int = Field(default=1, ge=1, le=16)
+    argon2_hash_length: int = Field(default=32, ge=16, le=64)
+    argon2_salt_length: int = Field(default=16, ge=16, le=64)
+    test_argon2_memory_kib: int = Field(default=64, ge=8)
+    test_argon2_time_cost: int = Field(default=1, ge=1)
+    test_argon2_parallelism: int = Field(default=1, ge=1, le=16)
+    password_min_length: int = Field(default=15, ge=15, le=128)
+    password_max_length: int = Field(default=128, ge=15, le=128)
+    temp_password_ttl_seconds: int = Field(default=86400, gt=0)
+    common_passwords_file: Path = Path(__file__).parent / "resources/auth/common-passwords.txt"
+    common_passwords_sha256: str = Field(
+        default="646a69c4639fa66f89e76c6474ab576e4b9448a2ce181e2964e00ca8bfdabf0d",
+        pattern=r"^[0-9a-f]{64}$",
+    )
+    session_idle_seconds: int = Field(default=1800, gt=0)
+    session_absolute_seconds: int = Field(default=43200, gt=0)
+    session_max_per_user: int = Field(default=10, gt=0)
+    pre_session_ttl_seconds: int = Field(default=300, gt=0)
+    throttle_retention_seconds: int = Field(default=86400, gt=0)
+    login_account_max_attempts: int = Field(default=5, gt=0)
+    login_ip_max_attempts: int = Field(default=50, gt=0)
+    login_window_seconds: int = Field(default=900, gt=0)
+    login_lock_seconds: int = Field(default=900, gt=0)
+    audit_retention_days: int = Field(default=365, gt=0)
+    audit_user_agent_max_length: int = Field(default=256, gt=0, le=256)
+    audit_details_max_bytes: int = Field(default=4096, gt=0, le=4096)
+    cookie_secure: bool = True
+    dev_allow_insecure_cookie: bool = False
+    security_headers_profile: Literal["development", "production"] = "development"
+    cookie_name: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    cookie_samesite: Literal["strict"] = "strict"
+    cookie_path: Literal["/"] = "/"
+    csrf_token_bytes: int = Field(default=32, ge=32, le=64)
+    csrf_header_name: Literal["X-CSRF-Token"] = "X-CSRF-Token"
+    trusted_origins: tuple[str, ...] = ()
+    login_key_hash_secret: SecretStr | None = None
+    pre_session_max_per_ip: int = Field(default=10, gt=0)
+
+    @property
+    def session_cookie_name(self) -> str:
+        return self.cookie_name or (
+            "__Host-vrach-session" if self.cookie_secure else "vrach-session"
+        )
+
+    @model_validator(mode="after")
+    def validate_auth_profile(self) -> "AuthSettings":
+        if self.password_min_length > self.password_max_length:
+            raise ValueError("Некорректные границы длины пароля.")
+        if self.session_idle_seconds > self.session_absolute_seconds:
+            raise ValueError("Idle-срок не может превышать абсолютный срок сессии.")
+        if self.mode == "accounts" and self.hashing_profile == "test":
+            raise ValueError("Тестовый профиль хеширования запрещён в режиме accounts.")
+        if not self.cookie_secure and not self.dev_allow_insecure_cookie:
+            raise ValueError("Cookie без Secure допустима только в явном режиме разработки.")
+        if self.session_cookie_name.startswith("__Host-") and not self.cookie_secure:
+            raise ValueError("Cookie __Host- требует Secure.")
+        if self.mode == "accounts":
+            if (
+                self.login_key_hash_secret is None
+                or len(self.login_key_hash_secret.get_secret_value().encode()) < 32
+            ):
+                raise ValueError("AUTH_LOGIN_KEY_HASH_SECRET должен содержать минимум 32 байта.")
+            if not self.trusted_origins:
+                raise ValueError("Необходимо задать AUTH_TRUSTED_ORIGINS.")
+        for origin in self.trusted_origins:
+            parsed = urlsplit(origin)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+                or origin != f"{parsed.scheme}://{parsed.netloc}"
+                or (self.security_headers_profile == "production" and parsed.scheme != "https")
+            ):
+                raise ValueError("Недопустимый AUTH_TRUSTED_ORIGINS.")
+        if self.security_headers_profile == "production" and (
+            not self.cookie_secure
+            or self.dev_allow_insecure_cookie
+            or self.hashing_profile == "test"
+        ):
+            raise ValueError("Небезопасный или тестовый профиль запрещён в production.")
+        memory, parallelism = (
+            (self.test_argon2_memory_kib, self.test_argon2_parallelism)
+            if self.hashing_profile == "test"
+            else (self.argon2_memory_kib, self.argon2_parallelism)
+        )
+        if memory < 8 * parallelism:
+            raise ValueError("Недостаточно памяти для выбранного parallelism Argon2.")
+        return self
 
 
 class AccessSettings(BaseSettings):
     """Возможности разработки, выключенные при отсутствии настроек."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     enable_api_docs: bool = Field(
         default=False,
@@ -29,6 +141,11 @@ class AccessSettings(BaseSettings):
 
 def get_access_settings() -> AccessSettings:
     return AccessSettings()
+
+
+@lru_cache
+def get_auth_settings() -> AuthSettings:
+    return AuthSettings()
 
 
 # TODO: уточнить у аналитика названия категорий для отображения.
@@ -85,7 +202,7 @@ MODEL_ERROR_LABELS = {
 class Settings(BaseSettings):
     """Параметры подключения к PostgreSQL без хранения секретов в коде."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     postgres_host: str = "localhost"
     postgres_port: int = Field(default=5432, ge=1, le=65535)
@@ -115,7 +232,7 @@ def get_settings() -> Settings:
 class ValidationSettings(BaseSettings):
     """Настройки проверки файлов, не зависящие от подключения к БД."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     max_excel_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
 
@@ -129,7 +246,7 @@ def get_validation_settings() -> ValidationSettings:
 class MatchingSettings(BaseSettings):
     """Пороги нечёткого поиска; значения требуют подтверждения аналитика."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     # TODO: уточнить у аналитика пороги автоматического принятия и кандидатов.
     drug_auto_accept_threshold: float = Field(default=92, ge=0, le=100)
@@ -146,7 +263,7 @@ def get_matching_settings() -> MatchingSettings:
 class TrafficLightSettings(BaseSettings):
     """Пороги светофора; значения требуют подтверждения аналитика."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     # TODO: уточнить у аналитика остальные правила жёлтого и красного.
     green_category_a_threshold: float = Field(default=80.0, ge=0, le=100)
@@ -159,7 +276,7 @@ def get_traffic_light_settings() -> TrafficLightSettings:
 
 
 class LLMSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     provider: str = "template"
 

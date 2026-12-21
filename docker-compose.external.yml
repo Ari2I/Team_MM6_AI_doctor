@@ -1,0 +1,53 @@
+# Внешний стенд с HTTPS и accounts. Применять поверх docker-compose.yml.
+# Сертификат и ключ задаются путями WEB_TLS_CERT и WEB_TLS_KEY.
+services:
+  api:
+    environment:
+      AUTH_COOKIE_SECURE: "true"
+      AUTH_DEV_ALLOW_INSECURE_COOKIE: "false"
+      AUTH_SECURITY_HEADERS_PROFILE: production
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.0.2}
+    networks:
+      default: {}
+      external_proxy:
+        ipv4_address: 172.30.0.3
+
+  web:
+    ports: !override
+      - "${WEB_PORT:?Укажите WEB_PORT в окружении}:443"
+    volumes:
+      - type: bind
+        source: ${WEB_TLS_CERT:?Укажите WEB_TLS_CERT в окружении}
+        target: /etc/nginx/tls/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_TLS_KEY:?Укажите WEB_TLS_KEY в окружении}
+        target: /etc/nginx/tls/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./frontend/nginx.external.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      default: {}
+      external_proxy:
+        ipv4_address: 172.30.0.2
+    healthcheck:
+      test: ["CMD", "wget", "--no-check-certificate", "-q", "-O", "/dev/null", "https://127.0.0.1/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+networks:
+  external_proxy:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

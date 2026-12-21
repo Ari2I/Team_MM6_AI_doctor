@@ -9,10 +9,17 @@ from app.models.application import (
     ItemCheck,
     ValidationIssue,
 )
+from app.models.auth import AuditEvent, AuthPreSession, AuthThrottle, User, UserRole, UserSession
 from app.models.enums import ApplicationStatus, DrugCategory, ReviewReason, TrafficLight
 from app.models.reference import ReferenceDiagnosis, ReferenceDrug, ReferenceRule, ReferenceVersion
 
 __all__ = [
+    "AuditEvent",
+    "AuthPreSession",
+    "AuthThrottle",
+    "User",
+    "UserRole",
+    "UserSession",
     "Application",
     "ApplicationAIResult",
     "ApplicationAIHistory",

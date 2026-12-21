@@ -5,9 +5,12 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 
 from app.api.applications import router as applications_router
+from app.api.auth import auth_service_error_handler
+from app.api.auth import router as auth_router
 from app.api.errors import http_error, request_validation_error
 from app.api.health import router as health_router
 from app.config import get_access_settings
+from app.services.auth import AuthServiceError
 
 
 def create_app() -> FastAPI:
@@ -21,8 +24,10 @@ def create_app() -> FastAPI:
     )
     application.include_router(health_router)
     application.include_router(applications_router)
+    application.include_router(auth_router)
     application.add_exception_handler(RequestValidationError, request_validation_error)
     application.add_exception_handler(HTTPException, http_error)
+    application.add_exception_handler(AuthServiceError, auth_service_error_handler)
     return application
 
 

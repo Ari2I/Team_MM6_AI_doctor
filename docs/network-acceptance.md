@@ -3,7 +3,9 @@
 Этот сценарий запускает пользователь на тестовом стеке с ai-network, scope
 GIGACHAT_API_B2B, подключённым CA и подготовленным постоянным RAG-томом.
 Реальные GigaChat/Embeddings вызываются только после включения AI_MODE=network
-и загрузки XLSX через nginx с Basic Auth. Ключи не передаются ассистенту.
+и загрузки XLSX через nginx в режиме accounts. Скрипт входит под отдельной
+учётной записью секретаря, получает CSRF-токен и передаёт его на POST-запросах.
+Ключи не передаются ассистенту.
 Во время контроля не выполнять другие загрузки, чтобы однозначно связать новые
 векторы с контрольной парой. Бюджеты worker и HTTP не увеличиваются.
 
@@ -102,19 +104,48 @@ Backend извлекает МКБ из начала названия. Для с�
 
 ## 3. Реальная загрузка
 
-WEB_URL/WEB_USER/WEB_PASSWORD относятся к прежнему nginx, не к GigaChat. Ключ модели
-уже должен быть в окружении API; команды его не печатают и не копируют в файлы.
+Для чистой accounts-БД сначала создайте admin для bootstrap и отдельного секретаря.
+Admin нужен только для управления аккаунтами. Загрузку, чтение AI-отчёта и скачивание
+Excel выполняет секретарь.
+
+```bash
+dc_acceptance exec -it api python -m app.scripts.create_admin admin
+dc_acceptance exec -it api python -m app.scripts.user_admin create network-secretary --role secretary
+```
+
+Временный пароль секретаря выводится CLI один раз. Для первого запуска скрипта
+передайте его и новый пароль только через окружение. Если пароль уже сменён,
+`AUTH_NEW_PASSWORD` не задавайте.
+
+```bash
+export AUTH_MODE=accounts
+export WEB_URL="http://127.0.0.1:${WEB_PORT}"
+export AUTH_LOGIN=network-secretary
+read -r -s AUTH_PASSWORD
+export AUTH_PASSWORD
+read -r -s AUTH_NEW_PASSWORD
+export AUTH_NEW_PASSWORD
+```
+
+`WEB_URL`, `AUTH_LOGIN`, `AUTH_PASSWORD` и при первом входе `AUTH_NEW_PASSWORD`
+относятся к локальному CLI, а не к GigaChat. Значения не печатайте и не сохраняйте
+в файлы. Ключ модели уже должен быть в окружении API.
 
 ```bash
 export AI_MODE=network
 dc_acceptance up -d --no-build --force-recreate --wait --wait-timeout 180 api web
 
-export WEB_URL="http://127.0.0.1:${WEB_PORT}"
 .venv/bin/python scripts/run_network_acceptance.py
 
 dc_acceptance exec -T api python scripts/verify_network_acceptance.py --state-stdin \
   < .local/network-acceptance/state.json
 ```
+
+Сквозной PostgreSQL-тест `tests/test_accounts_ownership_postgres.py` повторяет
+этот сценарий под секретарём и отдельно проверяет анонимный запрос и второго
+секретаря. Для чужой карточки, AI-отчёта и Excel ожидается одинаковый `404
+not_found`. Внешний стенд дополнительно проверьте вручную с двумя секретарями,
+не используя admin для загрузки.
 
 Загрузка выполняется один раз. state.json защищает от случайного повторного POST;
 он содержит только UUID и хэши ответов. При наличии отчёта HTTP-скрипт проверит

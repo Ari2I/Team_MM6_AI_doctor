@@ -37,7 +37,14 @@ def read_report(client: httpx.Client, identifier: str) -> dict:
     return value
 
 
-def exercise(client: httpx.Client, folder: Path, *, reopen: bool) -> None:
+def exercise(
+    client: httpx.Client,
+    folder: Path,
+    *,
+    reopen: bool,
+    origin: str | None = None,
+    csrf_token: str | None = None,
+) -> None:
     state_path = folder / "state.json"
     if reopen:
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -51,9 +58,15 @@ def exercise(client: httpx.Client, folder: Path, *, reopen: bool) -> None:
         content = (folder / "control.xlsx").read_bytes()
         if sha256(content).hexdigest() != case["workbook_sha256"]:
             raise ValueError("WORKBOOK_CHANGED")
+        headers = {}
+        if origin is not None:
+            headers["Origin"] = origin
+        if csrf_token is not None:
+            headers["X-CSRF-Token"] = csrf_token
         response = client.post(
             "applications",
             files={"file": ("synthetic-network-control.xlsx", content)},
+            headers=headers,
         )
         if response.status_code != 201:
             raise ValueError("UPLOAD_FAILED")
@@ -88,6 +101,58 @@ def exercise(client: httpx.Client, folder: Path, *, reopen: bool) -> None:
         state_path.write_text(json.dumps(state), encoding="utf-8")
 
 
+def _response_json(response: httpx.Response, *, code: str) -> dict[str, object]:
+    if response.status_code != 200:
+        raise ValueError(code)
+    try:
+        value = response.json()
+    except ValueError as error:
+        raise ValueError(code) from error
+    if not isinstance(value, dict):
+        raise ValueError(code)
+    return value
+
+
+def authenticate(client: httpx.Client, *, origin: str, login: str, password: str) -> str:
+    csrf_response = client.get("auth/csrf")
+    csrf_payload = _response_json(csrf_response, code="AUTH_CSRF_FAILED")
+    csrf_token = csrf_payload.get("csrf_token")
+    if not isinstance(csrf_token, str) or not csrf_token:
+        raise ValueError("AUTH_CSRF_FAILED")
+
+    login_response = client.post(
+        "auth/login",
+        headers={"Origin": origin, "X-CSRF-Token": csrf_token},
+        json={"login": login, "password": password},
+    )
+    login_payload = _response_json(login_response, code="AUTH_LOGIN_FAILED")
+    user = login_payload.get("user")
+    next_csrf = login_payload.get("csrf_token")
+    if not isinstance(user, dict) or not isinstance(next_csrf, str) or not next_csrf:
+        raise ValueError("AUTH_LOGIN_FAILED")
+
+    if user.get("must_change_password"):
+        new_password = os.environ.get("AUTH_NEW_PASSWORD", "")
+        if not new_password:
+            raise ValueError("AUTH_PASSWORD_CHANGE_REQUIRED")
+        change_response = client.post(
+            "auth/password/change",
+            headers={"Origin": origin, "X-CSRF-Token": next_csrf},
+            json={"current_password": password, "new_password": new_password},
+        )
+        change_payload = _response_json(change_response, code="AUTH_PASSWORD_CHANGE_FAILED")
+        next_csrf = change_payload.get("csrf_token")
+        changed_user = change_payload.get("user")
+        if (
+            not isinstance(changed_user, dict)
+            or changed_user.get("must_change_password")
+            or not isinstance(next_csrf, str)
+            or not next_csrf
+        ):
+            raise ValueError("AUTH_PASSWORD_CHANGE_FAILED")
+    return next_csrf
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-dir", type=Path, default=ROOT / ".local/network-acceptance")
@@ -97,7 +162,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         url = os.environ.get("WEB_URL", "")
         parsed = urlsplit(url)
-        user, password = os.environ.get("WEB_USER", ""), os.environ.get("WEB_PASSWORD", "")
+        login = os.environ.get("AUTH_LOGIN", "")
+        password = os.environ.get("AUTH_PASSWORD", "")
+        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname
@@ -105,21 +172,28 @@ def main(argv: list[str] | None = None) -> int:
             or parsed.password
             or parsed.query
             or parsed.fragment
-            or not user
+            or not login
             or not password
+            or os.environ.get("AUTH_MODE", "accounts") != "accounts"
             or parsed.scheme == "http"
             and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
         ):
             raise ValueError("WEB_SETTINGS")
         with httpx.Client(
             base_url=url.rstrip("/") + "/",
-            auth=httpx.BasicAuth(user, password),
             verify=True,
             follow_redirects=False,
             trust_env=False,
             timeout=330,
         ) as client:
-            exercise(client, args.case_dir, reopen=args.reopen)
+            csrf_token = authenticate(client, origin=origin, login=login, password=password)
+            exercise(
+                client,
+                args.case_dir,
+                reopen=args.reopen,
+                origin=origin,
+                csrf_token=csrf_token,
+            )
     except Exception:
         print(
             "Контроль не пройден: проверьте HTTP-доступ, "

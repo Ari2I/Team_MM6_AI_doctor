@@ -5,8 +5,16 @@ import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Session
 
 
 @pytest.fixture(autouse=True)
@@ -90,3 +98,32 @@ runpy.run_module({command[2]!r}, run_name='__main__')
     yield
     assert not attempts, "Обнаружена попытка сети, даже если вызывающий код подавил исключение."
     assert not marker.exists(), "Worker попытался обратиться к сети."
+
+
+@pytest.fixture
+def auth_connection() -> Iterator[Connection]:
+    """Общая PostgreSQL-fixture для auth-тестов в разных test-модулях."""
+    from app.db.session import engine
+
+    with engine.connect() as connection, connection.begin() as transaction:
+        schema = "auth_shared_" + uuid4().hex
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        scripts = ScriptDirectory.from_config(
+            Config(str(Path(__file__).parents[1] / "alembic.ini"))
+        )
+        with Operations.context(MigrationContext.configure(connection)):
+            for revision in reversed(list(scripts.walk_revisions())):
+                revision.module.upgrade()
+        try:
+            yield connection
+        finally:
+            transaction.rollback()
+
+
+@pytest.fixture
+def shared_auth_session(auth_connection: Connection) -> Iterator[Session]:
+    with Session(
+        bind=auth_connection, join_transaction_mode="create_savepoint", expire_on_commit=False
+    ) as session:
+        yield session

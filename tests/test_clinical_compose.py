@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-ENV_PREFIXES = ("AI_", "COMPOSE_", "GIGACHAT_", "POSTGRES_", "RAG_", "WEB_")
+ENV_PREFIXES = ("AI_", "AUTH_", "COMPOSE_", "GIGACHAT_", "POSTGRES_", "RAG_", "WEB_")
 
 
 @pytest.fixture(scope="module")
@@ -33,6 +33,8 @@ def render(compose, tmp_path):
         POSTGRES_USER="compose_test",
         POSTGRES_PASSWORD="placeholder",
         WEB_PORT="8080",
+        AUTH_LOGIN_KEY_HASH_SECRET="synthetic-auth-key-for-compose-tests-32",
+        AUTH_TRUSTED_ORIGINS='["http://localhost:8080"]',
         AI_BACKEND_REVISION="a" * 40,
         AI_LIBRARY_REVISION="b" * 40,
     )
@@ -60,8 +62,34 @@ def test_base_compose_starts_without_clinical_rag(render):
     services = render()
     assert services["api"]["build"]["target"] == "template"
     assert services["api"]["environment"]["AI_MODE"] == "template"
+    assert services["api"]["environment"]["AUTH_MODE"] == "accounts"
+    assert services["web"]["build"]["args"]["VITE_AUTH_MODE"] == "accounts"
+    assert "WEB_USER" not in services["web"].get("environment", {})
     assert "RAG_CLINICAL_DIR" not in services["api"]["environment"]
     assert "clinical-sync" not in services
+
+
+def test_external_profile_requires_https_cookie_and_trusted_proxy(render):
+    services = render(
+        "docker-compose.external.yml",
+        AUTH_TRUSTED_ORIGINS='["https://vrach.example.test"]',
+        WEB_TLS_CERT="/run/secrets/vrach.crt",
+        WEB_TLS_KEY="/run/secrets/vrach.key",
+    )
+    api, web = services["api"], services["web"]
+    assert api["environment"]["AUTH_MODE"] == "accounts"
+    assert api["environment"]["AUTH_COOKIE_SECURE"] == "true"
+    assert api["environment"]["AUTH_SECURITY_HEADERS_PROFILE"] == "production"
+    assert api["environment"]["FORWARDED_ALLOW_IPS"] == "172.30.0.2"
+    assert api["networks"]["external_proxy"]["ipv4_address"] == "172.30.0.3"
+    assert "default" in web["networks"]
+    assert web["networks"]["external_proxy"]["ipv4_address"] == "172.30.0.2"
+    assert len(web["ports"]) == 1
+    assert web["ports"][0]["published"] == "8080"
+    assert web["ports"][0]["target"] == 443
+    mounts = {mount["target"]: mount for mount in web["volumes"]}
+    assert mounts["/etc/nginx/tls/server.crt"]["read_only"]
+    assert mounts["/etc/nginx/tls/server.key"]["read_only"]
 
 
 @pytest.mark.parametrize("custom_paths", [False, True])
