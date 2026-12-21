@@ -5,6 +5,7 @@ from time import perf_counter
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import inspect
 
 from app.models import PilotAttempt, PilotEvent
 from tests.test_auth_schema_postgres import add_user
@@ -12,6 +13,44 @@ from tests.test_auth_schema_postgres import add_user
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_POSTGRES_TESTS") != "1", reason="Нужен PostgreSQL и RUN_POSTGRES_TESTS=1"
 )
+
+
+def test_pilot_migration_creates_tables_indexes_and_constraints(shared_auth_session) -> None:
+    inspector = inspect(shared_auth_session.connection())
+    tables = set(inspector.get_table_names())
+    assert {
+        "pilot_attempts",
+        "pilot_events",
+        "pilot_evaluations",
+        "pilot_pipeline_traces",
+        "user_capabilities",
+    }.issubset(tables)
+    assert {
+        "ix_pilot_attempts_actor_started",
+        "ix_pilot_events_attempt_sequence",
+        "ix_pilot_events_created_at",
+        "ix_pilot_evaluations_attempt_pair",
+        "ix_pilot_traces_attempt_created",
+        "ix_user_capabilities_user",
+    }.issubset(
+        {
+            index["name"]
+            for table in (
+                "pilot_attempts",
+                "pilot_events",
+                "pilot_evaluations",
+                "pilot_pipeline_traces",
+                "user_capabilities",
+            )
+            for index in inspector.get_indexes(table)
+        }
+    )
+    event_checks = {item["name"] for item in inspector.get_check_constraints("pilot_events")}
+    capability_checks = {
+        item["name"] for item in inspector.get_check_constraints("user_capabilities")
+    }
+    assert "ck_pilot_event_payload_object" in event_checks
+    assert "ck_user_capability_name" in capability_checks
 
 
 def test_pilot_event_batch_write_p95(shared_auth_session) -> None:
