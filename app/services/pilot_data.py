@@ -9,35 +9,34 @@ import re
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from app.config import PilotDataSettings
 from app.models import PilotPipelineTrace
 
-UX_EVENT_NAMES = frozenset(
-    {
-        "app.file_selected",
-        "app.upload_started",
-        "app.upload_succeeded",
-        "app.upload_failed",
-        "app.card_opened",
-        "app.ai_report_opened",
-        "app.review_opened",
-        "app.review_submitted",
-        "app.citation_opened",
-        "app.source_clicked",
-        "app.report_requested",
-        "app.report_received",
-        "app.cancelled",
-        "app.completed",
-        "app.retry_started",
-        "app.notice_seen",
-        "app.participation_confirmed",
-        "app.participation_declined",
-        "app.request_failed",
-    }
-)
+UX_EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
+    "app.file_selected": frozenset(),
+    "app.upload_started": frozenset(),
+    "app.upload_succeeded": frozenset({"duration_ms"}),
+    "app.upload_failed": frozenset({"error_code"}),
+    "app.card_opened": frozenset({"application_id"}),
+    "app.ai_report_opened": frozenset({"application_id", "available"}),
+    "app.review_opened": frozenset({"item_row", "pair", "automatic"}),
+    "app.review_submitted": frozenset({"item_check_id", "rating"}),
+    "app.citation_opened": frozenset({"pair"}),
+    "app.source_clicked": frozenset({"pair", "source", "copy"}),
+    "app.report_requested": frozenset({"application_id"}),
+    "app.report_received": frozenset({"duration_ms"}),
+    "app.cancelled": frozenset(),
+    "app.completed": frozenset({"level", "phase"}),
+    "app.retry_started": frozenset({"target"}),
+    "app.notice_seen": frozenset({"notice_version"}),
+    "app.participation_confirmed": frozenset(),
+    "app.participation_declined": frozenset(),
+    "app.request_failed": frozenset({"error_code", "route_name", "status_class"}),
+}
+UX_EVENT_NAMES = frozenset(UX_EVENT_PAYLOAD_KEYS)
 EVENT_STATUSES = frozenset({"started", "completed", "failed", "cancelled"})
 EVENT_SOURCES = frozenset({"frontend", "backend"})
 PIPELINE_STAGES = frozenset(
@@ -130,6 +129,14 @@ class PilotEventInput(BaseModel):
         if _contains_forbidden_key(value):
             raise ValueError("Событие содержит недопустимое содержимое.")
         return value
+
+    @model_validator(mode="after")
+    def payload_keys_are_allowlisted(self) -> PilotEventInput:
+        allowed = UX_EVENT_PAYLOAD_KEYS[self.event_name]
+        unknown = set(self.payload) - allowed
+        if unknown:
+            raise ValueError("Событие содержит недопустимое поле.")
+        return self
 
 
 def validate_collection_mode(settings: PilotDataSettings) -> str:

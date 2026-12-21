@@ -6,6 +6,7 @@ from pydantic import SecretStr, ValidationError
 from app.config import PilotDataSettings
 from app.services.pilot_data import (
     PIPELINE_STAGES,
+    UX_EVENT_PAYLOAD_KEYS,
     PilotEventInput,
     participant_alias,
     stable_pair_code,
@@ -37,9 +38,7 @@ def test_metadata_requires_alias_secret() -> None:
 
 
 def test_participant_alias_is_stable_and_pseudonymous() -> None:
-    settings = PilotDataSettings(
-        mode="metadata", participant_alias_secret=SecretStr("x" * 32)
-    )
+    settings = PilotDataSettings(mode="metadata", participant_alias_secret=SecretStr("x" * 32))
     first = participant_alias("user-id", settings)
     assert first == participant_alias("user-id", settings)
     assert "user-id" not in first
@@ -60,10 +59,38 @@ def test_event_rejects_nested_content_fields() -> None:
         PilotEventInput.model_validate(event(payload={"details": {"quote": "text"}}))
 
 
+def test_event_rejects_payload_key_outside_event_catalog() -> None:
+    with pytest.raises(ValidationError):
+        PilotEventInput.model_validate(event(payload={"route_name": "/secret"}))
+
+
+def test_event_catalog_has_payload_schema_for_each_event() -> None:
+    assert UX_EVENT_PAYLOAD_KEYS
+    assert set(UX_EVENT_PAYLOAD_KEYS) == {
+        "app.file_selected",
+        "app.upload_started",
+        "app.upload_succeeded",
+        "app.upload_failed",
+        "app.card_opened",
+        "app.ai_report_opened",
+        "app.review_opened",
+        "app.review_submitted",
+        "app.citation_opened",
+        "app.source_clicked",
+        "app.report_requested",
+        "app.report_received",
+        "app.cancelled",
+        "app.completed",
+        "app.retry_started",
+        "app.notice_seen",
+        "app.participation_confirmed",
+        "app.participation_declined",
+        "app.request_failed",
+    }
+
+
 def test_pipeline_catalog_contains_observed_external_stages() -> None:
-    assert {"search_kr", "embeddings", "model_call", "check_evidence"}.issubset(
-        PIPELINE_STAGES
-    )
+    assert {"search_kr", "embeddings", "model_call", "check_evidence"}.issubset(PIPELINE_STAGES)
 
 
 def test_pair_code_is_stable_for_repeated_example_uploads() -> None:
@@ -77,5 +104,3 @@ def test_pair_code_is_stable_for_repeated_example_uploads() -> None:
 def test_event_rejects_large_payload() -> None:
     with pytest.raises(ValidationError):
         PilotEventInput.model_validate(event(payload={"value": "x" * 1100}))
-
-

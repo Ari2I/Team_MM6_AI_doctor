@@ -138,6 +138,25 @@ class PilotTaskFeedback(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class PilotEventCatalog(Base):
+    __tablename__ = "pilot_event_catalog"
+    __table_args__ = (
+        CheckConstraint("char_length(catalog_version) <= 16", name="ck_pilot_catalog_version"),
+        CheckConstraint("char_length(event_name) <= 64", name="ck_pilot_catalog_event_name"),
+        CheckConstraint(
+            "jsonb_typeof(allowed_payload_keys) = 'array'", name="ck_pilot_catalog_keys"
+        ),
+    )
+
+    catalog_version: Mapped[str] = mapped_column(String(16), primary_key=True)
+    event_name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source: Mapped[str] = mapped_column(String(32))
+    description: Mapped[str] = mapped_column(String(256))
+    allowed_payload_keys: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default="[]"
+    )
+
+
 class PilotEvaluation(Base):
     __tablename__ = "pilot_evaluations"
     __table_args__ = (

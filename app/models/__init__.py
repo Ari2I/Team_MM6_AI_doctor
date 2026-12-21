@@ -24,6 +24,7 @@ from app.models.test_data import (
     PilotAttempt,
     PilotEvaluation,
     PilotEvent,
+    PilotEventCatalog,
     PilotPipelineTrace,
     PilotTaskFeedback,
 )
@@ -57,4 +58,5 @@ __all__ = [
     "PilotEvaluation",
     "PilotPipelineTrace",
     "PilotTaskFeedback",
+    "PilotEventCatalog",
 ]

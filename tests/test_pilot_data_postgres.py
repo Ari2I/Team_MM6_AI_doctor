@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import DBAPIError
 
-from app.models import AuditEvent, PilotAttempt, PilotEvent
+from app.models import AuditEvent, PilotAttempt, PilotEvent, PilotEventCatalog
 from app.services.audit import write_pilot_admin_event
 from tests.test_auth_schema_postgres import add_user
 
@@ -26,7 +26,9 @@ def test_pilot_migration_creates_tables_indexes_and_constraints(shared_auth_sess
         "pilot_evaluations",
         "pilot_pipeline_traces",
         "user_capabilities",
+        "pilot_event_catalog",
     }.issubset(tables)
+    assert shared_auth_session.query(PilotEventCatalog).count() == 19
     assert {
         "ix_pilot_attempts_actor_started",
         "ix_pilot_events_attempt_sequence",
@@ -57,9 +59,7 @@ def test_pilot_migration_creates_tables_indexes_and_constraints(shared_auth_sess
 
 def test_pilot_audit_action_is_safe_and_allowlisted(shared_auth_session) -> None:
     user = add_user(shared_auth_session, "pilot.audit")
-    write_pilot_admin_event(
-        shared_auth_session, "test_data.exported", actor_user_id=user.id
-    )
+    write_pilot_admin_event(shared_auth_session, "test_data.exported", actor_user_id=user.id)
     shared_auth_session.flush()
     event = shared_auth_session.query(AuditEvent).one()
     assert event.action == "test_data.exported"
