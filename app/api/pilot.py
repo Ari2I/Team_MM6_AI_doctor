@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
+from starlette.responses import StreamingResponse
 
 from app.api.auth import application_user
 from app.config import PilotDataSettings, get_test_data_settings
@@ -23,6 +28,7 @@ from app.models import (
     PilotAttempt,
     PilotEvaluation,
     PilotEvent,
+    PilotPipelineTrace,
     User,
 )
 from app.schemas.pilot_api import (
@@ -145,6 +151,75 @@ def record_events(
         inserted += 1
     session.commit()
     return {"accepted": inserted, "duplicates": len(body.events) - inserted}
+
+
+@router.get(
+    "/export",
+    response_class=StreamingResponse,
+    response_model=None,
+    dependencies=[Depends(require_metadata_mode)],
+)
+def export_pilot_data(
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(require_pilot_user)],
+    from_time: datetime | None = Query(None, alias="from"),  # noqa: B008
+    to_time: datetime | None = Query(None, alias="to"),  # noqa: B008
+    kind: str = Query("events", pattern="^(attempts|events|evaluations|traces)$"),
+    format: str = Query("csv", pattern="^(csv|jsonl)$"),
+    limit: int = Query(10000, ge=1, le=100000),
+) -> StreamingResponse:
+    if user.role.value != "admin":
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    now = datetime.now(UTC)
+    if from_time is None or to_time is None or to_time < from_time:
+        raise HTTPException(status_code=422, detail="Нужно указать корректный период.")
+    if to_time > now or to_time - from_time > timedelta(days=31):
+        raise HTTPException(status_code=422, detail="Период экспорта слишком большой.")
+    models = {
+        "attempts": PilotAttempt,
+        "events": PilotEvent,
+        "evaluations": PilotEvaluation,
+        "traces": PilotPipelineTrace,
+    }
+    model = models[kind]
+    timestamp = model.started_at if kind == "attempts" else model.created_at
+    rows = session.scalars(
+        select(model)
+        .where(timestamp >= from_time, timestamp <= to_time)
+        .order_by(timestamp, model.id)
+        .limit(limit + 1)
+    ).all()
+    if len(rows) > limit:
+        raise HTTPException(status_code=413, detail="Размер выгрузки превышает допустимый лимит.")
+
+    def row_data(row: object) -> dict[str, object]:
+        values: dict[str, object] = {}
+        for column in row.__table__.columns:
+            value = getattr(row, column.name)
+            values[column.name] = value.isoformat() if isinstance(value, datetime) else value
+        return values
+
+    values = [row_data(row) for row in rows]
+    if format == "jsonl":
+        body = "".join(
+            json.dumps(value, ensure_ascii=False, default=str) + "\n" for value in values
+        )
+        media_type = "application/x-ndjson"
+        filename = f"pilot-{kind}.jsonl"
+    else:
+        fields = list(values[0]) if values else [column.name for column in model.__table__.columns]
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(values)
+        body = output.getvalue()
+        media_type = "text/csv; charset=utf-8"
+        filename = f"pilot-{kind}.csv"
+    return StreamingResponse(
+        iter([body]),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 evaluation_router = APIRouter(prefix="/applications", tags=["pilot"])
