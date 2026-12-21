@@ -23,6 +23,7 @@ from app.config import (
     DISCLAIMER,
     AISettings,
     get_access_settings,
+    get_test_data_settings,
     get_validation_settings,
 )
 from app.models import (
@@ -32,6 +33,7 @@ from app.models import (
     ApplicationItem,
     ApplicationStatus,
     ItemCheck,
+    PilotAttempt,
     ReferenceVersion,
     User,
     ValidationIssue,
@@ -238,9 +240,25 @@ def create_application(
         str | None,
         Form(description="Возрастная группа adult/child для технических режимов template/offline"),
     ] = None,
+    attempt_id: Annotated[
+        UUID | None,
+        Form(description="Идентификатор попытки пилотного тестирования"),
+    ] = None,
     user: Annotated[User | None, Depends(application_secretary)] = None,
 ) -> ApplicationCard | JSONResponse:
     started = monotonic()
+    pilot_attempt = None
+    if get_test_data_settings().mode == "metadata":
+        if user is None or attempt_id is None:
+            return _error("pilot_attempt_required", "Не удалось определить попытку тестирования.")
+        pilot_attempt = session.scalar(
+            select(PilotAttempt).where(
+                PilotAttempt.id == attempt_id,
+                PilotAttempt.actor_user_id == user.id,
+            )
+        )
+        if pilot_attempt is None:
+            return JSONResponse(status_code=404, content=application_not_found())
     if age_group not in {None, "", "adult", "child"}:
         file.file.close()
         return _error("invalid_age_group", "Выберите возрастную группу: взрослые или дети.")
@@ -318,6 +336,9 @@ def create_application(
     session.add(application)
     try:
         session.flush()
+        if pilot_attempt is not None:
+            pilot_attempt.application_id = application.id
+            pilot_attempt.analysis_run_id = application.analysis_run_id
         if user is not None:
             write_application_event(
                 session, "application.created", application.id, actor_user_id=user.id
@@ -337,7 +358,14 @@ def create_application(
                 ]
             ).model_dump(mode="json"),
         )
-    application = analyze_application(session, application.id)
+    application = analyze_application(
+        session, application.id, pilot_attempt_id=pilot_attempt.id if pilot_attempt else None
+    )
+    if pilot_attempt is not None:
+        pilot_attempt.analysis_run_id = application.analysis_run_id
+        pilot_attempt.finished_at = application.updated_at
+        pilot_attempt.outcome = application.status.value
+        session.commit()
     logger.info(
         "application_id=%s status=%s processing_seconds=%.3f",
         application.id,

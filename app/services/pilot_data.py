@@ -1,0 +1,169 @@
+"""Проверка метаданных пилота до записи в отдельные таблицы."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.orm import Session
+
+from app.config import PilotDataSettings
+from app.models import PilotPipelineTrace
+
+UX_EVENT_NAMES = frozenset(
+    {
+        "app.file_selected",
+        "app.upload_started",
+        "app.upload_succeeded",
+        "app.upload_failed",
+        "app.card_opened",
+        "app.ai_report_opened",
+        "app.review_opened",
+        "app.review_submitted",
+        "app.citation_opened",
+        "app.source_clicked",
+        "app.report_requested",
+        "app.report_received",
+        "app.cancelled",
+        "app.completed",
+        "app.retry_started",
+        "app.notice_seen",
+        "app.participation_confirmed",
+        "app.participation_declined",
+        "app.request_failed",
+    }
+)
+EVENT_STATUSES = frozenset({"started", "completed", "failed", "cancelled"})
+EVENT_SOURCES = frozenset({"frontend", "backend"})
+PIPELINE_STAGES = frozenset(
+    {
+        "parse",
+        "validate",
+        "normalize_to_mnn",
+        "classify",
+        "check_pair",
+        "traffic_light",
+        "generate_comment",
+        "generate_summary",
+        "ai_dispatch",
+        "ai_response",
+        "persist_result",
+        "complete",
+        "fallback",
+        "error",
+    }
+)
+FORBIDDEN_METADATA_KEYS = frozenset(
+    {
+        "filename",
+        "file_name",
+        "diagnosis",
+        "drug",
+        "drug_name",
+        "amount",
+        "quote",
+        "prompt",
+        "response",
+    }
+)
+
+
+def _contains_forbidden_key(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(
+            str(key).casefold() in FORBIDDEN_METADATA_KEYS or _contains_forbidden_key(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_forbidden_key(item) for item in value)
+    return False
+
+
+class PilotEventInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: UUID
+    attempt_id: UUID
+    catalog_version: Literal["ux.1"]
+    event_name: str = Field(min_length=1, max_length=64)
+    source: Literal["frontend", "backend"]
+    sequence_no: int = Field(ge=0, le=1000)
+    status: str | None = Field(default=None, max_length=32)
+    reason_code: str | None = Field(default=None, max_length=64)
+    duration_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("event_name")
+    @classmethod
+    def event_is_allowed(cls, value: str) -> str:
+        if value not in UX_EVENT_NAMES:
+            raise ValueError("Недопустимое имя события пилота.")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def status_is_allowed(cls, value: str | None) -> str | None:
+        if value is not None and value not in EVENT_STATUSES:
+            raise ValueError("Недопустимый статус события пилота.")
+        return value
+
+    @field_validator("payload")
+    @classmethod
+    def payload_is_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(value) > 20:
+            raise ValueError("Событие содержит слишком много полей.")
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            raise ValueError("Поля события должны быть JSON-значениями.") from None
+        if len(encoded.encode("utf-8")) > 1024:
+            raise ValueError("Размер события превышает допустимый лимит.")
+        if _contains_forbidden_key(value):
+            raise ValueError("Событие содержит недопустимое содержимое.")
+        return value
+
+
+def validate_collection_mode(settings: PilotDataSettings) -> str:
+    """Вернуть режим, уже проверенный Pydantic-конфигурацией."""
+
+    return settings.mode
+
+
+def participant_alias(user_id: str, settings: PilotDataSettings) -> str:
+    if settings.participant_alias_secret is None:
+        raise ValueError("Псевдоним участника не настроен.")
+    digest = hmac.new(
+        settings.participant_alias_secret.get_secret_value().encode(),
+        user_id.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"p-{digest[:32]}"
+
+
+def record_pipeline_trace(
+    session: Session,
+    *,
+    attempt_id: UUID,
+    stage: str,
+    status: str,
+    application_id: UUID | None = None,
+    analysis_run_id: UUID | None = None,
+    error_code: str | None = None,
+) -> None:
+    if stage not in PIPELINE_STAGES or status not in {"started", "completed", "fallback", "error"}:
+        raise ValueError("Недопустимый этап или исход трассы пилота.")
+    session.add(
+        PilotPipelineTrace(
+            attempt_id=attempt_id,
+            application_id=application_id,
+            analysis_run_id=analysis_run_id,
+            catalog_version="pipeline.1",
+            stage=stage,
+            status=status,
+            error_code=error_code,
+        )
+    )

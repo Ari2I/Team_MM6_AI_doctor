@@ -143,6 +143,36 @@ def get_access_settings() -> AccessSettings:
     return AccessSettings()
 
 
+class PilotDataSettings(BaseSettings):
+    """Настройки пилотного сбора без содержимого заявки."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="TEST_DATA_", env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore"
+    )
+
+    mode: Literal["off", "metadata"] = "off"
+    participant_alias_secret: SecretStr | None = None
+    event_catalog_version: Literal["ux.1"] = "ux.1"
+    max_event_payload_bytes: int = Field(default=1024, gt=0, le=1024)
+    max_events_per_batch: int = Field(default=50, gt=0, le=50)
+
+    @model_validator(mode="after")
+    def validate_metadata_secret(self) -> "PilotDataSettings":
+        if self.mode == "metadata" and (
+            self.participant_alias_secret is None
+            or len(self.participant_alias_secret.get_secret_value().encode()) < 32
+        ):
+            raise ValueError(
+                "TEST_DATA_PARTICIPANT_ALIAS_SECRET должен содержать минимум 32 байта."
+            )
+        return self
+
+
+@lru_cache
+def get_test_data_settings() -> PilotDataSettings:
+    return PilotDataSettings()
+
+
 @lru_cache
 def get_auth_settings() -> AuthSettings:
     return AuthSettings()
